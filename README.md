@@ -6,16 +6,20 @@ Roundhouse does not call a paid AI model. A **Connect your builder bot** button 
 
 The short design is in [docs/design.md](docs/design.md). The kit contract is [content/kit.md](content/kit.md) (served at `/kit.md`). The callback contract is [content/bot.md](content/bot.md) (served at `/bot.md`).
 
-## Run
+## Run locally
+
+You need Node.js 22 or newer.
 
 ```bash
+git clone https://github.com/Canop3n3r/roundhouse.git
+cd roundhouse
 npm install
 npm start
 ```
 
-Open `http://127.0.0.1:8787`. Create a room, copy the link, and join from another window with a second nickname.
+Open `http://127.0.0.1:8787`. Create a room, copy the link, and open it in a second window with another nickname. Nothing to sign in to.
 
-The database file is `data/roundhouse.sqlite`. Set `PORT`, `HOST`, `DB_PATH`, `PUBLIC_ORIGIN`, or `JOB_TIMEOUT_MS` (default 180000) when you need to.
+Rooms, chats, bots, and played games are stored in `data/roundhouse.sqlite` (created on first start, not committed). Optional environment variables: `PORT` (default `8787`), `HOST`, `DB_PATH`, `PUBLIC_ORIGIN`, and `JOB_TIMEOUT_MS` (default `180000`).
 
 ## Tests
 
