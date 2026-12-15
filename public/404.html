@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Roundhouse</title>
+<script>
+  var path = location.pathname.match(/\/r\/([A-Za-z0-9]{5})\/?$/i);
+  var base = location.pathname.replace(/\/r\/[A-Za-z0-9]{5}\/?$/i, '/');
+  if (path) location.replace(base + '#/r/' + path[1].toUpperCase());
+  else location.replace(base || './');
+</script>

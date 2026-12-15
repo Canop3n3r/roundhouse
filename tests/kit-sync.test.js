@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { WebSocket } from 'ws';
-import { LIMITS } from '../server/limits.js';
-import { addScores, createMatch, reduce } from '../server/kit-sync.js';
-import { start } from '../server/app.js';
+import { LIMITS } from '../public/shared/limits.js';
+import { addScores, createMatch, reduce } from '../public/shared/kit-sync.js';
 
 test('host setState replaces state and bumps the version', () => {
   const match = createMatch('host');
@@ -79,86 +77,16 @@ test('round scores add onto the room total', () => {
   assert.deepEqual(addScores({ p1: 2 }, { p1: 3, p2: 1 }), { p1: 5, p2: 1 });
 });
 
-test('two sockets share host state and ignore a guest setState', async () => {
-  const app = await start({ port: 0, host: '127.0.0.1', dbPath: ':memory:' });
-  try {
-    const created = await post(app.url, '/api/rooms', { nickname: 'Ada' });
-    const joined = await post(app.url, `/api/rooms/${created.code}/join`, { nickname: 'Ben' });
-    const ada = await openSocket(app.url, created.code, created.player.sessionToken);
-    const ben = await openSocket(app.url, created.code, joined.player.sessionToken);
-    await until(ada, (message) => message.snapshot?.players?.some((player) => player.nickname === 'Ben'));
-    ada.ws.send(JSON.stringify({ type: 'chat', text: 'let us race' }));
-    await until(ben, (message) => message.snapshot?.chat?.some((line) => line.body === 'let us race'));
-    ada.ws.send(JSON.stringify({ type: 'play', key: 'typing-race' }));
-    await until(ada, (message) => message.snapshot?.mode === 'playing');
-    await until(ben, (message) => message.snapshot?.mode === 'playing');
-    ada.ws.send(JSON.stringify({ type: 'kit-setState', state: { sentence: 'hi' } }));
-    await until(ben, (message) => message.snapshot?.match?.state?.sentence === 'hi' && message.snapshot.match.version === 1);
-    ben.ws.send(JSON.stringify({ type: 'kit-setState', state: { sentence: 'nope' } }));
-    const error = await until(ben, (message) => message.type === 'error');
-    assert.match(error.error, /host/);
-    const snap = await authed(app.url, created.code, created.player.sessionToken, '/snapshot');
-    assert.equal(snap.match.state.sentence, 'hi');
-    assert.equal(snap.match.version, 1);
-    ada.ws.close();
-    ben.ws.close();
-  } finally {
-    await app.close();
-  }
+test('the host applies a guest action and ignores a guest setState', () => {
+  let match = createMatch('host');
+  const guest = reduce(match, 'guest', { type: 'setState', state: { sentence: 'nope' } });
+  assert.equal(guest.ok, false);
+  assert.equal(match.state.sentence, undefined);
+  const host = reduce(match, 'host', { type: 'setState', state: { sentence: 'hi' } });
+  assert.equal(host.ok, true);
+  match = host.match;
+  const scored = reduce(match, 'guest', { type: 'addScore', playerId: 'guest', delta: 1 });
+  assert.equal(scored.ok, true);
+  assert.equal(scored.match.scores.guest, 1);
+  assert.equal(match.version, 1);
 });
-
-async function post(base, path, body) {
-  const response = await fetch(base + path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await response.json();
-  assert.equal(response.ok, true, data.error || response.status);
-  return data;
-}
-
-async function authed(base, code, token, path) {
-  const response = await fetch(`${base}/api/rooms/${code}${path}`, {
-    headers: { authorization: `Bearer ${token}` },
-  });
-  const data = await response.json();
-  assert.equal(response.ok, true, data.error || response.status);
-  return data;
-}
-
-function openSocket(base, code, token) {
-  const ws = new WebSocket(`${base.replace('http', 'ws')}/ws`);
-  const queue = [];
-  let pending = null;
-  ws.on('message', (buf) => {
-    const message = JSON.parse(buf.toString());
-    if (pending) {
-      const resolve = pending;
-      pending = null;
-      resolve(message);
-    } else queue.push(message);
-  });
-  return new Promise((resolve, reject) => {
-    ws.once('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', room: code, session: token }));
-      resolve({
-        ws,
-        next: () => {
-          if (queue.length) return Promise.resolve(queue.shift());
-          return new Promise((done) => { pending = done; });
-        },
-      });
-    });
-    ws.once('error', reject);
-  });
-}
-
-async function until(client, pred) {
-  const deadline = Date.now() + 4000;
-  while (Date.now() < deadline) {
-    const message = await client.next();
-    if (pred(message)) return message;
-  }
-  throw new Error('timed out waiting for a socket message');
-}

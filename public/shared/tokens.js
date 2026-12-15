@@ -17,6 +17,7 @@ export function newRoomCode() {
   return code;
 }
 
+/** SHA-256 hex of the UTF-8 token. Matches Postgres extensions.digest(..., 'sha256'). */
 export function hashToken(token) {
   return createHash('sha256').update(String(token), 'utf8').digest('hex');
 }

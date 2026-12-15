@@ -1,9 +1,19 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
+import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from './config.js';
+import { reduce } from './shared/kit-sync.js';
+import { wrapGame } from './shared/sandbox.js';
+import { decryptJson, encryptJson, newWhisperKey } from './shared/whisper.js';
+
 const $ = (id) => document.getElementById(id);
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+});
 
 const state = {
   code: null,
   session: null,
-  ws: null,
+  channel: null,
   snapshot: null,
   botId: null,
   libraryTab: 'room',
@@ -12,7 +22,15 @@ const state = {
   stallTimer: null,
   ideaTimer: null,
   toastTimer: null,
-  reconnectTimer: null,
+  sweepTimer: null,
+  libraryChannel: null,
+  refreshTimer: null,
+  clockOffset: 0,
+  bridge: '',
+  whisperKeys: {},
+  presenceReady: false,
+  ignoreHash: false,
+  kitChain: Promise.resolve(),
 };
 
 const BUILTINS = [
@@ -21,9 +39,28 @@ const BUILTINS = [
   { key: 'buzzer', title: 'Buzzer', blurb: 'Wait for green, then hit it first.' },
 ];
 
-function roomFromPath() {
-  const match = location.pathname.match(/^\/r\/([A-Za-z0-9]{5})$/);
-  return match ? match[1].toUpperCase() : null;
+function roomFromLocation() {
+  const hash = location.hash.match(/^#\/r\/([A-Za-z0-9]{5})$/i);
+  if (hash) return hash[1].toUpperCase();
+  const path = location.pathname.match(/\/r\/([A-Za-z0-9]{5})\/?$/i);
+  if (path) return path[1].toUpperCase();
+  const query = new URLSearchParams(location.search).get('room');
+  if (query && /^[A-Za-z0-9]{5}$/.test(query)) return query.toUpperCase();
+  return null;
+}
+
+function siteFile(path) {
+  return new URL(path, new URL('.', document.baseURI)).href;
+}
+
+function inviteLink(code) {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = `#/r/${code}`;
+  if (/\/r\/[A-Za-z0-9]{5}\/?$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/r\/[A-Za-z0-9]{5}\/?$/i, '/');
+  }
+  return url.toString();
 }
 
 function loadSession(code) {
@@ -46,49 +83,325 @@ function toast(text) {
   if (text) state.toastTimer = setTimeout(() => { el.hidden = true; }, 4200);
 }
 
-async function api(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
-  if (state.session?.sessionToken) headers.authorization = `Bearer ${state.session.sessionToken}`;
-  const response = await fetch(path, { ...options, headers });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Request failed');
-  return data;
-}
-
 function show(name) {
   $('home').hidden = name !== 'home';
   $('join-screen').hidden = name !== 'join';
   $('app').hidden = name !== 'app';
 }
 
-function send(message) {
-  if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify(message));
+function isHost() {
+  return !!state.snapshot && state.snapshot.hostId === state.session?.id;
 }
 
-function connectSocket() {
-  clearTimeout(state.reconnectTimer);
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${protocol}//${location.host}/ws`);
-  state.ws = ws;
-  ws.addEventListener('open', () => {
-    ws.send(JSON.stringify({ type: 'hello', room: state.code, session: state.session.sessionToken }));
+async function rpc(name, args) {
+  const { data, error } = await supabase.rpc(name, args);
+  if (error) throw new Error(cleanError(error.message));
+  return data;
+}
+
+function cleanError(message) {
+  return String(message || 'Request failed').replace(/^ERROR:\s*/i, '').replace(/\n.*$/, '');
+}
+
+async function callFn(name, body) {
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/${name}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+    },
+    body: JSON.stringify(body),
   });
-  ws.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data);
-    if (message.type === 'snapshot') applySnapshot(message.snapshot);
-    else if (message.type === 'kit-event') forward({ type: 'event', from: message.from, name: message.name, data: message.data, at: message.at });
-    else if (message.type === 'kit-whisper') forward({ type: 'whisper', from: message.from, name: message.name, data: message.data });
-    else if (message.type === 'error') toast(message.error);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+function send(message) {
+  dispatch(message).catch((error) => toast(error.message));
+}
+
+async function dispatch(message) {
+  const session = state.session.sessionToken;
+  const code = state.code;
+  if (message.type === 'chat') return rpc('post_message', { p_session: session, p_code: code, p_text: message.text });
+  if (message.type === 'idea') return rpc('set_idea', { p_session: session, p_code: code, p_text: message.text });
+  if (message.type === 'build') {
+    return callFn('build', { roomCode: code, sessionToken: session, background: !!message.background });
+  }
+  if (message.type === 'vote') return rpc('toggle_vote', { p_session: session, p_submission: message.submissionId });
+  if (message.type === 'pick') return rpc('host_pick', { p_session: session, p_submission: message.submissionId });
+  if (message.type === 'play') return rpc('play_builtin', { p_session: session, p_code: code, p_key: message.key });
+  if (message.type === 'replay') return rpc('replay_library', { p_session: session, p_code: code, p_library_id: message.libraryId });
+  if (message.type === 'return') return rpc('finish_round', { p_session: session, p_code: code, p_note: 'returned to the lobby' });
+  if (message.type === 'kit-setState') return sendKit({ type: 'setState', state: message.state });
+  if (message.type === 'kit-broadcast') return sendKit({ type: 'broadcast', name: message.name, data: message.data });
+  if (message.type === 'kit-whisper') return sendKit({ type: 'whisper', to: message.to, name: message.name, data: message.data });
+  if (message.type === 'kit-addScore') return sendKit({ type: 'addScore', playerId: message.playerId, delta: message.delta });
+  if (message.type === 'kit-timer') return sendKit({ type: 'timer', durationMs: message.durationMs });
+  if (message.type === 'kit-endGame') return sendKit({ type: 'endGame', results: message.results });
+  return undefined;
+}
+
+function sendKit(action) {
+  if (isHost()) enqueueKit(state.session.id, action);
+  else state.channel?.send({ type: 'broadcast', event: 'kit-action', payload: { playerId: state.session.id, action } });
+}
+
+function enqueueKit(actorId, action) {
+  state.kitChain = state.kitChain
+    .then(() => applyKit(actorId, action))
+    .catch((error) => toast(error.message));
+  return state.kitChain;
+}
+
+async function applyKit(actorId, action) {
+  const snapshot = state.snapshot;
+  if (!snapshot || snapshot.mode !== 'playing' || !snapshot.match) return;
+  if (snapshot.hostId !== state.session.id) return;
+  const result = reduce(snapshot.match, actorId, action, Date.now() - state.clockOffset);
+  if (!result.ok) {
+    if (actorId === state.session.id) toast(result.error);
+    else state.channel?.send({ type: 'broadcast', event: 'kit-error', payload: { playerId: actorId, error: result.error } });
+    return;
+  }
+  const session = state.session.sessionToken;
+  if (result.effect.type === 'event') {
+    await rpc('relay_effect', {
+      p_session: session,
+      p_code: state.code,
+      p_effect: { kind: 'event', from: result.effect.from, name: result.effect.name, data: result.effect.data },
+    });
+    return;
+  }
+  if (result.effect.type === 'whisper') {
+    await ensureWhisperKeys();
+    const key = state.whisperKeys[result.effect.to];
+    if (!key) throw new Error('That player is not ready for a secret');
+    const sealed = await encryptJson(key, result.effect.data);
+    await rpc('relay_effect', {
+      p_session: session,
+      p_code: state.code,
+      p_effect: {
+        kind: 'whisper',
+        from: actorId,
+        to: result.effect.to,
+        name: result.effect.name,
+        iv: sealed.iv,
+        ct: sealed.ct,
+      },
+    });
+    return;
+  }
+  if (result.effect.type === 'ended') {
+    const note = action.results && typeof action.results.note === 'string' ? action.results.note.slice(0, 120) : null;
+    await rpc('save_match', { p_session: session, p_code: state.code, p_match: result.match });
+    await rpc('finish_round', { p_session: session, p_code: state.code, p_note: note });
+    return;
+  }
+  state.snapshot = { ...snapshot, match: result.match };
+  syncFrame('local');
+  await rpc('save_match', { p_session: session, p_code: state.code, p_match: result.match });
+}
+
+async function ensureWhisperKeys() {
+  if (!isHost()) return;
+  const data = await rpc('whisper_keys', { p_session: state.session.sessionToken, p_code: state.code });
+  state.whisperKeys = data || {};
+}
+
+async function refreshClock() {
+  const data = await rpc('server_now');
+  if (typeof data === 'number') state.clockOffset = Date.now() - data;
+}
+
+function scheduleRefresh() {
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(() => {
+    loadAndApply().catch((error) => toast(error.message));
+  }, 40);
+}
+
+async function loadAndApply() {
+  const code = state.code;
+  if (!code) return;
+  const [room, players, messages, bots, jobs, jobBots, submissions, votes, roomLibrary, globalLibrary] = await Promise.all([
+    supabase.from('rooms').select('*').eq('code', code).maybeSingle(),
+    supabase.from('players').select('id, room_code, nickname, color, joined_at, connected').eq('room_code', code).order('joined_at'),
+    supabase.from('messages').select('id, player_id, nickname, color, body, created_at').eq('room_code', code).order('id', { ascending: false }).limit(50),
+    supabase.from('bots').select('id, name, created_by, has_webhook, created_at').eq('room_code', code).order('created_at'),
+    supabase.from('jobs').select('id, idea, background, created_at, timeout_at').eq('room_code', code).order('created_at', { ascending: false }).limit(5),
+    supabase.from('job_bots').select('job_id, bot_id, status, error, updated_at').eq('room_code', code),
+    supabase.from('submissions').select('id, job_id, bot_id, title, created_at, picked').eq('room_code', code).order('created_at', { ascending: false }).limit(20),
+    supabase.from('votes').select('submission_id, player_id').eq('room_code', code),
+    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count').or(`builtin_key.not.is.null,room_code.eq.${code}`),
+    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count').is('builtin_key', null).order('played_at', { ascending: false }).limit(30),
+  ]);
+  const failed = [room, players, messages, bots, jobs, jobBots, submissions, votes, roomLibrary, globalLibrary].find((result) => result.error);
+  if (failed) throw new Error(cleanError(failed.error.message));
+  if (!room.data) throw new Error('No room with that code');
+  const snapshot = toSnapshot({
+    room: room.data,
+    players: players.data || [],
+    messages: (messages.data || []).slice().reverse(),
+    bots: bots.data || [],
+    jobs: jobs.data || [],
+    jobBots: jobBots.data || [],
+    submissions: submissions.data || [],
+    votes: votes.data || [],
+    roomLibrary: roomLibrary.data || [],
+    globalLibrary: globalLibrary.data || [],
   });
-  ws.addEventListener('close', () => {
-    if (state.ws !== ws) return;
-    state.reconnectTimer = setTimeout(connectSocket, 800);
+  applySnapshot(snapshot);
+  if (isHost()) ensureWhisperKeys().catch(() => {});
+}
+
+function toSnapshot(bundle) {
+  const room = bundle.room;
+  const me = bundle.players.find((player) => player.id === state.session.id);
+  const hostId = room.host_id;
+  const cumulative = room.cumulative || {};
+  return {
+    code: room.code,
+    mode: room.mode,
+    idea: room.idea || '',
+    hostId,
+    you: me ? publicPlayer(me, hostId) : null,
+    players: bundle.players.map((player) => publicPlayer(player, hostId)),
+    chat: bundle.messages.map((message) => ({
+      id: message.id,
+      playerId: message.player_id,
+      nickname: message.nickname,
+      color: message.color,
+      body: message.body,
+      createdAt: Date.parse(message.created_at),
+    })),
+    bots: bundle.bots.map((bot) => ({
+      id: bot.id,
+      name: bot.name,
+      connected: !!bot.has_webhook,
+      awaitingWebhook: !bot.has_webhook,
+      createdBy: bot.created_by,
+    })),
+    jobs: bundle.jobs.map((job) => ({
+      id: job.id,
+      idea: job.idea,
+      background: !!job.background,
+      createdAt: Date.parse(job.created_at),
+      timeoutAt: Date.parse(job.timeout_at),
+      bots: bundle.jobBots.filter((row) => row.job_id === job.id).map((row) => {
+        let status = row.status;
+        let error = row.error || null;
+        if ((status === 'queued' || status === 'building') && Date.parse(job.timeout_at) <= Date.now()) {
+          status = 'timed_out';
+          error = error || 'timed out';
+        }
+        const bot = bundle.bots.find((item) => item.id === row.bot_id);
+        return { botId: row.bot_id, name: bot?.name || 'Bot', status, error };
+      }),
+    })),
+    submissions: bundle.submissions.map((submission) => {
+      const voterIds = bundle.votes.filter((vote) => vote.submission_id === submission.id).map((vote) => vote.player_id);
+      const bot = bundle.bots.find((item) => item.id === submission.bot_id);
+      return {
+        id: submission.id,
+        title: submission.title,
+        botName: bot?.name || 'Bot',
+        votes: voterIds.length,
+        voterIds,
+        jobId: submission.job_id,
+        createdAt: Date.parse(submission.created_at),
+        picked: !!submission.picked,
+      };
+    }),
+    scores: scoreboard(bundle.players, cumulative),
+    activeGame: activeGameOf(room),
+    library: {
+      room: sortRoomLibrary(bundle.roomLibrary),
+      global: bundle.globalLibrary.map(mapLibrary),
+    },
+    match: room.match || null,
+    lastResult: room.last_result || null,
+    serverNow: Date.now() - state.clockOffset,
+    joinedAt: Object.fromEntries(bundle.players.map((player) => [player.id, player.joined_at])),
+  };
+}
+
+function publicPlayer(player, hostId) {
+  return {
+    id: player.id,
+    nickname: player.nickname,
+    color: player.color,
+    connected: !!player.connected,
+    host: player.id === hostId,
+  };
+}
+
+function scoreboard(players, cumulative) {
+  const byId = new Map(players.map((player) => [player.id, player]));
+  const ids = new Set([...Object.keys(cumulative || {}), ...players.map((player) => player.id)]);
+  return [...ids].map((id) => ({
+    id,
+    nickname: byId.get(id)?.nickname || 'Player',
+    color: byId.get(id)?.color || '#b5a89a',
+    score: cumulative?.[id] || 0,
+  })).sort((a, b) => b.score - a.score || a.nickname.localeCompare(b.nickname));
+}
+
+function activeGameOf(room) {
+  if (!room || room.mode !== 'playing' || !room.active_game_key) return null;
+  return { key: room.active_game_key, title: room.active_title };
+}
+
+function mapLibrary(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    source: row.source,
+    builtinKey: row.builtin_key,
+    playedAt: row.played_at ? Date.parse(row.played_at) : 0,
+    playCount: row.play_count,
+    roomCode: row.room_code,
+  };
+}
+
+function sortRoomLibrary(rows) {
+  return rows.map(mapLibrary).sort((a, b) => {
+    const aBuiltin = a.builtinKey ? 0 : 1;
+    const bBuiltin = b.builtinKey ? 0 : 1;
+    if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
+    return (b.playedAt || 0) - (a.playedAt || 0);
   });
+}
+
+function presencePlayers() {
+  const present = state.channel?.presenceState?.() || {};
+  const list = [];
+  for (const metas of Object.values(present)) {
+    for (const meta of metas) list.push(meta);
+  }
+  return list;
+}
+
+function viewSnapshot(snapshot) {
+  if (!snapshot || !state.presenceReady) return snapshot;
+  const present = new Set(presencePlayers().map((player) => player.playerId));
+  return {
+    ...snapshot,
+    players: snapshot.players.map((player) => ({ ...player, connected: present.has(player.id) })),
+    you: snapshot.you ? { ...snapshot.you, connected: present.has(snapshot.you.id) } : null,
+  };
 }
 
 function applySnapshot(snapshot) {
   state.snapshot = snapshot;
+  paint();
+}
+
+function paint() {
+  const snapshot = viewSnapshot(state.snapshot);
+  if (!snapshot) return;
   document.title = `Roundhouse ${snapshot.code}`;
   $('room-code').textContent = snapshot.code;
   renderPresence(snapshot);
@@ -199,7 +512,16 @@ function renderBots(snapshot) {
     remove.className = 'secondary';
     remove.textContent = 'Remove';
     remove.addEventListener('click', async () => {
-      await api(`/api/rooms/${state.code}/bots/${bot.id}`, { method: 'DELETE' });
+      try {
+        await callFn('connect-bot', {
+          action: 'remove',
+          roomCode: state.code,
+          sessionToken: state.session.sessionToken,
+          botId: bot.id,
+        });
+      } catch (error) {
+        toast(error.message);
+      }
     });
     actions.append(remove);
     card.append(label, status, actions);
@@ -301,7 +623,7 @@ function libraryBlock(snapshot) {
     button.setAttribute('aria-pressed', String(state.libraryTab === tab[0]));
     button.addEventListener('click', () => {
       state.libraryTab = tab[0];
-      renderStage(snapshot);
+      renderStage(viewSnapshot(state.snapshot));
     });
     tabs.append(button);
   }
@@ -359,7 +681,7 @@ function renderPlay(stage, snapshot) {
     stall.append(stallText, skip);
     frame = document.createElement('iframe');
     frame.id = 'game-frame';
-    frame.sandbox = 'allow-scripts';
+    frame.setAttribute('sandbox', 'allow-scripts');
     frame.title = snapshot.activeGame.title;
     stage.append(bar, stall, frame);
     frame.addEventListener('load', () => {
@@ -369,13 +691,48 @@ function renderPlay(stage, snapshot) {
     });
   }
   $('game-title').textContent = snapshot.activeGame.title;
-  if (frame.dataset.src !== snapshot.activeGame.sandboxPath) {
-    frame.dataset.src = snapshot.activeGame.sandboxPath;
+  if (frame.dataset.key !== snapshot.activeGame.key) {
+    frame.dataset.key = snapshot.activeGame.key;
     state.frameKey = '';
     state.lastBeat = Date.now();
-    frame.src = snapshot.activeGame.sandboxPath;
+    loadFrame(frame, snapshot.activeGame);
     armStall();
   }
+}
+
+async function loadFrame(frame, active) {
+  const key = active.key;
+  try {
+    const html = await gameHtml(active);
+    if (frame.dataset.key !== key) return;
+    if (!state.bridge) state.bridge = await fetch(siteFile('shared/kit-bridge.js')).then((response) => response.text());
+    frame.srcdoc = wrapGame(html, state.bridge);
+  } catch (error) {
+    toast(error.message || 'Could not open that game');
+  }
+}
+
+async function gameHtml(active) {
+  if (active.key.startsWith('builtin:')) {
+    const response = await fetch(siteFile(`examples/${active.key.slice('builtin:'.length)}.html`));
+    if (!response.ok) throw new Error('No such game');
+    return response.text();
+  }
+  if (active.key.startsWith('submission:')) {
+    return rpc('get_game_html', { p_kind: 'submission', p_id: active.key.slice('submission:'.length) });
+  }
+  if (active.key.startsWith('library:')) {
+    const id = active.key.slice('library:'.length);
+    const rows = [...(state.snapshot?.library.room || []), ...(state.snapshot?.library.global || [])];
+    const row = rows.find((game) => game.id === id);
+    if (row?.builtinKey) {
+      const response = await fetch(siteFile(`examples/${row.builtinKey}.html`));
+      if (!response.ok) throw new Error('No such game');
+      return response.text();
+    }
+    return rpc('get_game_html', { p_kind: 'library', p_id: id });
+  }
+  throw new Error('No such game');
 }
 
 function kitPlayers(snapshot) {
@@ -388,7 +745,7 @@ function kitPlayers(snapshot) {
 }
 
 function syncFrame(reason) {
-  const snapshot = state.snapshot;
+  const snapshot = viewSnapshot(state.snapshot);
   const frame = $('game-frame');
   if (!snapshot || snapshot.mode !== 'playing' || !snapshot.match || !frame?.contentWindow) return;
   const key = JSON.stringify({
@@ -436,6 +793,229 @@ function stopStall() {
   state.stallTimer = null;
 }
 
+function subscribe(code) {
+  const channel = supabase.channel(`room:${code}`, {
+    config: { broadcast: { self: false }, presence: { key: state.session.id } },
+  });
+  state.channel = channel;
+  const tables = ['rooms', 'players', 'messages', 'bots', 'jobs', 'job_bots', 'submissions', 'votes', 'library', 'kit_feed'];
+  for (const table of tables) {
+    const filter = table === 'rooms' ? `code=eq.${code}` : `room_code=eq.${code}`;
+    channel.on('postgres_changes', { event: '*', schema: 'public', table, filter }, (payload) => {
+      if (table === 'kit_feed' && payload.eventType === 'INSERT') deliverFeed(payload.new);
+      if (table !== 'library' || !payload.new?.room_code || payload.new.room_code === code || !payload.new.builtin_key) {
+        scheduleRefresh();
+      }
+    });
+  }
+  channel.on('broadcast', { event: 'kit-action' }, ({ payload }) => {
+    if (!isHost() || !payload?.action) return;
+    enqueueKit(payload.playerId, payload.action);
+  });
+  channel.on('broadcast', { event: 'kit-error' }, ({ payload }) => {
+    if (payload?.playerId === state.session.id) toast(payload.error);
+  });
+  channel.on('broadcast', { event: 'ping' }, () => scheduleRefresh());
+  channel.on('presence', { event: 'sync' }, () => {
+    state.presenceReady = true;
+    paint();
+    maybeClaimHost();
+  });
+  channel.subscribe(async (status) => {
+    if (status !== 'SUBSCRIBED' || state.channel !== channel) return;
+    const joinedAt = state.snapshot?.joinedAt?.[state.session.id] || new Date().toISOString();
+    await channel.track({
+      playerId: state.session.id,
+      nickname: state.session.nickname,
+      color: state.session.color,
+      joinedAt,
+    });
+  });
+  const libraryChannel = supabase.channel(`library:${code}`);
+  state.libraryChannel = libraryChannel;
+  libraryChannel.on('postgres_changes', { event: '*', schema: 'public', table: 'library' }, () => scheduleRefresh());
+  libraryChannel.subscribe();
+}
+
+async function deliverFeed(row) {
+  if (!row || row.room_code !== state.code) return;
+  if (row.kind === 'event') {
+    forward({ type: 'event', from: row.payload.from, name: row.payload.name, data: row.payload.data, at: row.payload.at });
+    return;
+  }
+  if (row.kind !== 'whisper' || row.payload.to !== state.session.id || !state.session.whisperKey) return;
+  try {
+    const data = await decryptJson(state.session.whisperKey, row.payload.iv, row.payload.ct);
+    forward({ type: 'whisper', from: row.payload.from, name: row.payload.name, data });
+  } catch {
+    // A whisper for someone else, or a key that has not been registered yet.
+  }
+}
+
+function maybeClaimHost() {
+  const snapshot = state.snapshot;
+  if (!snapshot) return;
+  const present = presencePlayers();
+  if (!present.length) return;
+  if (present.some((player) => player.playerId === snapshot.hostId)) return;
+  const earliest = [...present].sort((a, b) => String(a.joinedAt).localeCompare(String(b.joinedAt)))[0];
+  if (earliest?.playerId !== state.session.id) return;
+  rpc('claim_host', { p_session: state.session.sessionToken, p_code: state.code }).catch((error) => toast(error.message));
+}
+
+function leaveChannel() {
+  clearInterval(state.sweepTimer);
+  state.sweepTimer = null;
+  state.presenceReady = false;
+  if (state.channel) {
+    supabase.removeChannel(state.channel);
+    state.channel = null;
+  }
+  if (state.libraryChannel) {
+    supabase.removeChannel(state.libraryChannel);
+    state.libraryChannel = null;
+  }
+}
+
+async function ensureLocalKey() {
+  if (!state.session.whisperKey) {
+    state.session.whisperKey = newWhisperKey();
+    saveSession(state.code, state.session);
+  }
+  await rpc('set_whisper_key', { p_session: state.session.sessionToken, p_key: state.session.whisperKey });
+}
+
+async function enterRoom(code, session) {
+  leaveChannel();
+  state.code = code;
+  state.session = session;
+  saveSession(code, session);
+  show('app');
+  await ensureLocalKey();
+  await rpc('set_connected', { p_session: session.sessionToken, p_code: code, p_connected: true });
+  await refreshClock();
+  await loadAndApply();
+  subscribe(code);
+  state.sweepTimer = setInterval(() => {
+    supabase.rpc('sweep_timeouts').then(() => scheduleRefresh()).catch(() => {});
+    rpc('heartbeat', { p_session: session.sessionToken, p_code: code }).catch(() => {});
+    refreshClock().catch(() => {});
+  }, 15000);
+}
+
+async function openPrompt(botId) {
+  const data = await callFn('connect-bot', {
+    action: botId ? 'prompt' : 'mint',
+    roomCode: state.code,
+    sessionToken: state.session.sessionToken,
+    botId,
+  });
+  state.botId = data.botId;
+  $('bot-prompt').value = data.prompt;
+  $('connect-error').hidden = true;
+  $('connect-dialog').showModal();
+}
+
+function setRoomHash(code) {
+  const next = `#/r/${code}`;
+  if (location.hash === next) return;
+  state.ignoreHash = true;
+  location.hash = next;
+}
+
+$('create-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const data = await rpc('create_room', { p_nickname: $('nick').value });
+    state.session = data.player;
+    saveSession(data.code, data.player);
+    setRoomHash(data.code);
+    await enterRoom(data.code, data.player);
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
+$('join-home-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const code = $('join-code').value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{5}$/.test(code)) return toast('Enter the 5 character room code');
+  setRoomHash(code);
+  route();
+});
+
+$('join-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const data = await rpc('join_room', { p_code: state.code, p_nickname: $('join-nick').value });
+    await enterRoom(data.code, data.player);
+  } catch (error) {
+    $('join-error').hidden = false;
+    $('join-error').textContent = error.message;
+  }
+});
+
+$('room-code').addEventListener('click', async () => {
+  const link = inviteLink(state.code);
+  try {
+    await navigator.clipboard.writeText(link);
+    toast('Invite link copied');
+  } catch {
+    toast(link);
+  }
+});
+
+$('chat-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = $('chat-text').value;
+  if (!text.trim()) return;
+  send({ type: 'chat', text });
+  $('chat-text').value = '';
+});
+
+$('idea').addEventListener('input', () => {
+  $('idea').dataset.pending = $('idea').value;
+  clearTimeout(state.ideaTimer);
+  state.ideaTimer = setTimeout(() => send({ type: 'idea', text: $('idea').value }), 250);
+});
+
+function build(background) {
+  const text = $('idea').value;
+  $('idea').dataset.pending = text;
+  send({ type: 'idea', text });
+  send({ type: 'build', background });
+}
+$('build').addEventListener('click', () => build(state.snapshot?.mode === 'playing'));
+$('build-next').addEventListener('click', () => build(true));
+$('connect-bot').addEventListener('click', () => openPrompt(null).catch((error) => toast(error.message)));
+$('copy-prompt').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('bot-prompt').value);
+    toast('Prompt copied');
+  } catch {
+    $('bot-prompt').select();
+  }
+});
+$('save-bot').addEventListener('click', async () => {
+  try {
+    await callFn('connect-bot', {
+      action: 'connect',
+      roomCode: state.code,
+      sessionToken: state.session.sessionToken,
+      botId: state.botId,
+      webhookUrl: $('webhook-url').value,
+      secret: $('webhook-secret').value,
+    });
+    $('connect-dialog').close();
+    $('webhook-url').value = '';
+    $('webhook-secret').value = '';
+    toast('Bot connected');
+  } catch (error) {
+    $('connect-error').hidden = false;
+    $('connect-error').textContent = error.message;
+  }
+});
+
 window.addEventListener('message', (event) => {
   const frame = $('game-frame');
   if (!frame || event.source !== frame.contentWindow) return;
@@ -479,123 +1059,59 @@ window.addEventListener('message', (event) => {
   });
 });
 
-async function enterRoom(code, session) {
-  state.code = code;
-  state.session = session;
-  saveSession(code, session);
-  show('app');
-  connectSocket();
-}
+window.addEventListener('pagehide', () => {
+  if (!state.session?.sessionToken || !state.code) return;
+  fetch(`${SUPABASE_URL}/rest/v1/rpc/set_connected`, {
+    method: 'POST',
+    keepalive: true,
+    headers: {
+      'content-type': 'application/json',
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`,
+    },
+    body: JSON.stringify({
+      p_session: state.session.sessionToken,
+      p_code: state.code,
+      p_connected: false,
+    }),
+  });
+});
 
-async function openPrompt(botId) {
-  state.botId = botId;
-  const data = botId
-    ? await api(`/api/rooms/${state.code}/bots/${botId}/prompt`)
-    : await api(`/api/rooms/${state.code}/bots`, { method: 'POST' });
-  if (data.botId) state.botId = data.botId;
-  $('bot-prompt').value = data.prompt;
-  $('connect-error').hidden = true;
-  $('connect-dialog').showModal();
-}
-
-$('create-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  try {
-    const data = await api('/api/rooms', { method: 'POST', body: JSON.stringify({ nickname: $('nick').value }) });
-    state.session = data.player;
-    saveSession(data.code, data.player);
-    location.assign(`/r/${data.code}`);
-  } catch (error) {
-    toast(error.message);
+function route() {
+  const code = roomFromLocation();
+  if (!code) {
+    leaveChannel();
+    state.code = null;
+    show('home');
+    document.title = 'Roundhouse';
+    return;
   }
-});
-
-$('join-home-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const code = $('join-code').value.trim().toUpperCase();
-  if (!/^[A-Z0-9]{5}$/.test(code)) return toast('Enter the 5 character room code');
-  location.assign(`/r/${code}`);
-});
-
-$('join-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  try {
-    const data = await api(`/api/rooms/${state.code}/join`, {
-      method: 'POST',
-      body: JSON.stringify({ nickname: $('join-nick').value }),
-    });
-    await enterRoom(data.code, data.player);
-  } catch (error) {
-    $('join-error').hidden = false;
-    $('join-error').textContent = error.message;
-  }
-});
-
-$('room-code').addEventListener('click', async () => {
-  const link = `${location.origin}/r/${state.code}`;
-  try {
-    await navigator.clipboard.writeText(link);
-    toast('Invite link copied');
-  } catch {
-    toast(link);
-  }
-});
-
-$('chat-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const text = $('chat-text').value;
-  if (!text.trim()) return;
-  send({ type: 'chat', text });
-  $('chat-text').value = '';
-});
-
-$('idea').addEventListener('input', () => {
-  $('idea').dataset.pending = $('idea').value;
-  clearTimeout(state.ideaTimer);
-  state.ideaTimer = setTimeout(() => send({ type: 'idea', text: $('idea').value }), 250);
-});
-
-function build(background) {
-  const text = $('idea').value;
-  $('idea').dataset.pending = text;
-  send({ type: 'idea', text });
-  send({ type: 'build', background });
-}
-$('build').addEventListener('click', () => build(state.snapshot?.mode === 'playing'));
-$('build-next').addEventListener('click', () => build(true));
-$('connect-bot').addEventListener('click', () => openPrompt(null).catch((error) => toast(error.message)));
-$('copy-prompt').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText($('bot-prompt').value);
-    toast('Prompt copied');
-  } catch {
-    $('bot-prompt').select();
-  }
-});
-$('save-bot').addEventListener('click', async () => {
-  try {
-    await api(`/api/rooms/${state.code}/bots/${state.botId}/connect`, {
-      method: 'POST',
-      body: JSON.stringify({ webhookUrl: $('webhook-url').value, secret: $('webhook-secret').value }),
-    });
-    $('connect-dialog').close();
-    $('webhook-url').value = '';
-    $('webhook-secret').value = '';
-    toast('Bot connected');
-  } catch (error) {
-    $('connect-error').hidden = false;
-    $('connect-error').textContent = error.message;
-  }
-});
-
-const code = roomFromPath();
-if (!code) show('home');
-else {
   state.code = code;
   const existing = loadSession(code);
-  if (existing?.sessionToken) enterRoom(code, existing);
-  else {
-    $('join-code-label').textContent = code;
-    show('join');
+  if (existing?.sessionToken) {
+    enterRoom(code, existing).catch((error) => {
+      toast(error.message);
+      if (/join the room/i.test(error.message)) {
+        localStorage.removeItem(`roundhouse:${code}`);
+        $('join-code-label').textContent = code;
+        $('join-error').hidden = false;
+        $('join-error').textContent = error.message;
+        show('join');
+      }
+    });
+    return;
   }
+  $('join-code-label').textContent = code;
+  $('join-error').hidden = true;
+  show('join');
 }
+
+window.addEventListener('hashchange', () => {
+  if (state.ignoreHash) {
+    state.ignoreHash = false;
+    return;
+  }
+  route();
+});
+
+route();

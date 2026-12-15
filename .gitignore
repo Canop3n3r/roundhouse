@@ -4,3 +4,7 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
+_site/
+.env
+.env.*
+!.env.example

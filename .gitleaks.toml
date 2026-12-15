@@ -1,0 +1,8 @@
+# The Supabase publishable key is public. It ships in the static client.
+# Do not add any other secret to this allowlist.
+title = "Roundhouse"
+
+[allowlist]
+description = "public Supabase publishable key"
+regexTarget = "secret"
+regexes = ['''sb_publishable_TlFdq-IQyb0IMopyzS_pOA_1etia9CT''']

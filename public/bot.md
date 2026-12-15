@@ -18,7 +18,7 @@ Authorization: Bearer <webhook secret>    # omitted when the room has no secret
   "roomCode": "K7MQ2",
   "idea": "a one-button game about noodles",
   "kitUrl": "https://example/kit.md",
-  "callbackUrl": "https://example/api/jobs/j_abc/submit",
+  "callbackUrl": "https://xdhglaagtosbzlmdxpys.supabase.co/functions/v1/callback?jobId=j_abc",
   "token": "rh_…",
   "timeoutSeconds": 180,
   "players": [
@@ -31,12 +31,15 @@ A `2xx` response means the routine started. The game is not done until the callb
 
 ## Callback
 
-Within `timeoutSeconds`, `POST` the game to `callbackUrl`.
+Within `timeoutSeconds`, `POST` the game to `callbackUrl`. That URL is the `callback` edge function:
+
+`https://xdhglaagtosbzlmdxpys.supabase.co/functions/v1/callback?jobId=<jobId>`
 
 ```
 POST <callbackUrl>
 Content-Type: application/json
 Authorization: Bearer <token from the job>
+apikey: <the public publishable key named in the connect prompt>
 ```
 
 Success:
@@ -61,7 +64,7 @@ Give up:
 | 413 | `html` is over 200KB |
 | 415 | Body was not `application/json` |
 
-The document must be HTML (`<!doctype`, `<html>`, `<body>`, or a simple `<div>`, `<button>`, `<canvas>`, `<script>`, `<h1>`, or `<p>`). It has to follow [the kit](/kit.md). The sandbox blocks network access even if the file tries to use it.
+The document must be HTML (`<!doctype`, `<html>`, `<body>`, or a simple `<div>`, `<button>`, `<canvas>`, `<script>`, `<h1>`, or `<p>`). It has to follow [the kit](kit.md). The sandbox blocks network access even if the file tries to use it. A second POST with the same bot token for the same job returns 409.
 
 ## What the room shows
 

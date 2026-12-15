@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <section id="home" class="home">
@@ -90,8 +90,8 @@
       <textarea id="bot-prompt" readonly></textarea>
       <div class="dialog-actions">
         <button id="copy-prompt" type="button" class="secondary">Copy prompt</button>
-        <a href="/bot.md" target="_blank" rel="noopener">Bot API</a>
-        <a href="/kit.md" target="_blank" rel="noopener">Game kit</a>
+        <a href="bot.md" target="_blank" rel="noopener">Bot API</a>
+        <a href="kit.md" target="_blank" rel="noopener">Game kit</a>
       </div>
       <label for="webhook-url">Webhook URL</label>
       <input id="webhook-url" placeholder="https://…" autocomplete="off">
@@ -106,6 +106,6 @@
   </dialog>
 
   <p id="toast" class="toast" hidden></p>
-  <script src="/app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

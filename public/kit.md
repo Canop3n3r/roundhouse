@@ -130,8 +130,8 @@ kit.onReady(function () {
 
 These are the built-in games, written on this kit. Fetch them from the same origin as this document:
 
-- `/examples/typing-race.html` — shared sentence, progress events, placement points
-- `/examples/quick-draw.html` — secret word via whisper, strokes via broadcast
-- `/examples/buzzer.html` — server deadline, first legal hit wins
+- `examples/typing-race.html` — shared sentence, progress events, placement points
+- `examples/quick-draw.html` — secret word via whisper, strokes via broadcast
+- `examples/buzzer.html` — server deadline, first legal hit wins
 
 Copy their patterns. Invent the game the job's `idea` asks for.

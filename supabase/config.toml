@@ -1,0 +1,18 @@
+# Roundhouse. Link with: supabase link --project-ref xdhglaagtosbzlmdxpys
+# verify_jwt is false on every function. The static client sends the public
+# publishable key, which is not a user JWT, and builder bots send their own
+# submit token on the callback.
+
+project_id = "xdhglaagtosbzlmdxpys"
+
+[functions.connect-bot]
+verify_jwt = false
+entrypoint = "./functions/connect-bot/index.ts"
+
+[functions.build]
+verify_jwt = false
+entrypoint = "./functions/build/index.ts"
+
+[functions.callback]
+verify_jwt = false
+entrypoint = "./functions/callback/index.ts"
