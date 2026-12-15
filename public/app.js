@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
 import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from './config.js';
 import { reduce } from './shared/kit-sync.js';
 import { wrapGame } from './shared/sandbox.js';
+import { backTarget, parseHash, resolveScreen, roomHash } from './shared/screens.js';
 import { decryptJson, encryptJson, newWhisperKey } from './shared/whisper.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,6 +32,10 @@ const state = {
   presenceReady: false,
   ignoreHash: false,
   kitChain: Promise.resolve(),
+  menu: 'lobby',
+  lobbyTab: 'play',
+  paused: false,
+  screen: 'home',
 };
 
 const BUILTINS = [
@@ -39,14 +44,14 @@ const BUILTINS = [
   { key: 'buzzer', title: 'Buzzer', blurb: 'Wait for green, then hit it first.' },
 ];
 
-function roomFromLocation() {
-  const hash = location.hash.match(/^#\/r\/([A-Za-z0-9]{5})$/i);
-  if (hash) return hash[1].toUpperCase();
+function parseLocation() {
+  const fromHash = parseHash(location.hash);
+  if (fromHash.code) return fromHash;
   const path = location.pathname.match(/\/r\/([A-Za-z0-9]{5})\/?$/i);
-  if (path) return path[1].toUpperCase();
+  if (path) return { code: path[1].toUpperCase(), menu: 'lobby' };
   const query = new URLSearchParams(location.search).get('room');
-  if (query && /^[A-Za-z0-9]{5}$/.test(query)) return query.toUpperCase();
-  return null;
+  if (query && /^[A-Za-z0-9]{5}$/.test(query)) return { code: query.toUpperCase(), menu: 'lobby' };
+  return { code: null, menu: null };
 }
 
 function siteFile(path) {
@@ -87,6 +92,36 @@ function show(name) {
   $('home').hidden = name !== 'home';
   $('join-screen').hidden = name !== 'join';
   $('app').hidden = name !== 'app';
+  if (name === 'home') markScreen($('home'));
+  else if (name === 'join') markScreen($('join-screen'));
+  if (name !== 'app') document.body.dataset.screen = name;
+}
+
+function markScreen(el) {
+  if (!el || el.classList.contains('is-on')) return;
+  document.querySelectorAll('.is-on').forEach((node) => node.classList.remove('is-on'));
+  el.classList.add('is-on');
+}
+
+function showRoom(screen) {
+  const names = ['lobby', 'building', 'voting', 'playing', 'results', 'library'];
+  if (state.screen === 'playing' && screen !== 'playing') {
+    const frame = $('game-frame');
+    if (frame) frame.dataset.key = '';
+    state.frameKey = '';
+    stopStall();
+    state.paused = false;
+    $('pause-menu').hidden = true;
+  }
+  for (const name of names) {
+    const el = $(`screen-${name}`);
+    const on = name === screen;
+    el.hidden = !on;
+    if (on) markScreen(el);
+  }
+  state.screen = screen;
+  document.body.dataset.screen = screen;
+  $('back').hidden = backTarget(screen) === screen;
 }
 
 function isHost() {
@@ -395,13 +430,31 @@ function viewSnapshot(snapshot) {
 }
 
 function applySnapshot(snapshot) {
+  if (!state.code || snapshot.code !== state.code) return;
+  const prevMode = state.snapshot?.mode;
   state.snapshot = snapshot;
+  if (prevMode === 'playing' && snapshot.mode === 'lobby') {
+    state.menu = 'results';
+    const next = roomHash(snapshot.code, 'results');
+    if (location.hash !== next) {
+      state.ignoreHash = true;
+      location.hash = next;
+    }
+  }
   paint();
 }
 
 function paint() {
   const snapshot = viewSnapshot(state.snapshot);
-  if (!snapshot) return;
+  if (!snapshot || !state.code) return;
+  const screen = resolveScreen({
+    inRoom: true,
+    hasSession: true,
+    mode: snapshot.mode,
+    menu: state.menu,
+  });
+  show('app');
+  showRoom(screen);
   document.title = `Roundhouse ${snapshot.code}`;
   $('room-code').textContent = snapshot.code;
   renderPresence(snapshot);
@@ -410,13 +463,82 @@ function paint() {
   renderIdea(snapshot);
   renderBots(snapshot);
   renderSubmissions(snapshot);
-  renderStage(snapshot);
+  renderBuiltins(snapshot);
+  renderLibrary(snapshot);
+  renderBuilding(snapshot);
+  renderResults(snapshot);
+  showLobbyPanel(state.lobbyTab || 'play');
+  const open = snapshot.submissions.filter((game) => !game.picked).length;
+  $('open-vote').hidden = open === 0;
+  $('open-vote').textContent = open === 1 ? 'Vote 1' : `Vote ${open}`;
+  $('building-vote').hidden = open === 0;
+  $('results-vote').hidden = open === 0;
+  const last = $('last-result');
+  if (snapshot.lastResult?.title) {
+    last.hidden = false;
+    last.textContent = `Last round: ${snapshot.lastResult.title}. Scores are on the board.`;
+  } else {
+    last.hidden = true;
+  }
+  if (screen === 'playing') renderPlay(snapshot);
+  else $('pause-menu').hidden = true;
   syncFrame('snapshot');
+}
+
+function showLobbyPanel(name) {
+  state.lobbyTab = name;
+  for (const panel of ['play', 'chat', 'idea', 'players', 'bots']) {
+    $(`panel-${panel}`).hidden = panel !== name;
+  }
+  for (const button of document.querySelectorAll('.menu-tab[data-panel]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.panel === name));
+  }
+}
+
+function goMenu(menu) {
+  if (!state.code) return;
+  const next = roomHash(state.code, menu);
+  state.menu = menu || 'lobby';
+  if (location.hash === next) {
+    paint();
+    return;
+  }
+  location.hash = next;
+}
+
+function goBack() {
+  if ($('connect-dialog').open) {
+    $('connect-dialog').close();
+    return;
+  }
+  if (state.screen === 'playing') {
+    state.paused = !state.paused;
+    $('pause-menu').hidden = !state.paused;
+    return;
+  }
+  if (state.screen === 'join') {
+    location.hash = '';
+    return;
+  }
+  const target = backTarget(state.screen);
+  if (target === 'lobby' && state.code) {
+    const next = roomHash(state.code, 'lobby');
+    if (location.hash === next) {
+      state.menu = 'lobby';
+      paint();
+      return;
+    }
+    history.replaceState(null, '', `${location.pathname}${location.search}${next}`);
+    state.menu = 'lobby';
+    paint();
+  }
 }
 
 function renderPresence(snapshot) {
   const box = $('presence');
+  const list = $('player-list');
   box.replaceChildren();
+  list.replaceChildren();
   for (const player of snapshot.players) {
     const pill = document.createElement('span');
     pill.className = 'player-pill';
@@ -425,6 +547,18 @@ function renderPresence(snapshot) {
     dot.style.background = player.connected ? player.color : '#5c5148';
     pill.append(dot, document.createTextNode(`${player.nickname}${player.host ? ' · host' : ''}`));
     box.append(pill);
+    const card = document.createElement('div');
+    card.className = 'card card-row';
+    const name = document.createElement('strong');
+    const marker = document.createElement('span');
+    marker.className = 'dot';
+    marker.style.background = player.connected ? player.color : '#5c5148';
+    name.append(marker, document.createTextNode(` ${player.nickname}${player.host ? ' · host' : ''}`));
+    const status = document.createElement('span');
+    status.className = 'muted';
+    status.textContent = player.connected ? 'here' : 'away';
+    card.append(name, status);
+    list.append(card);
   }
 }
 
@@ -571,31 +705,10 @@ function renderSubmissions(snapshot) {
   }
 }
 
-function renderStage(snapshot) {
-  const stage = $('stage');
-  if (snapshot.mode === 'playing' && snapshot.activeGame) {
-    renderPlay(stage, snapshot);
-    return;
-  }
-  stopStall();
-  state.frameKey = '';
-  stage.replaceChildren();
-  const hero = document.createElement('div');
-  hero.className = 'lobby-hero';
-  const heading = document.createElement('h2');
-  heading.textContent = 'What are we playing?';
-  const copy = document.createElement('p');
-  copy.className = 'muted';
-  copy.textContent = 'Pitch it in the chat. Build sends the idea to every connected bot. Or start a built-in while you wait.';
-  hero.append(heading, copy);
-  if (snapshot.lastResult?.title) {
-    const last = document.createElement('p');
-    last.className = 'last-result';
-    last.textContent = `Last round: ${snapshot.lastResult.title}. Scores are on the board.`;
-    hero.append(last);
-  }
-  const grid = document.createElement('div');
-  grid.className = 'builtin-grid';
+function renderBuiltins(snapshot) {
+  const grid = $('builtin-grid');
+  if (grid.childElementCount === BUILTINS.length) return;
+  grid.replaceChildren();
   for (const game of BUILTINS) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -608,13 +721,12 @@ function renderStage(snapshot) {
     button.addEventListener('click', () => send({ type: 'play', key: game.key }));
     grid.append(button);
   }
-  stage.append(hero, grid, libraryBlock(snapshot));
+  void snapshot;
 }
 
-function libraryBlock(snapshot) {
-  const wrap = document.createElement('section');
-  const tabs = document.createElement('div');
-  tabs.className = 'tabs';
+function renderLibrary(snapshot) {
+  const tabs = $('library-tabs');
+  tabs.replaceChildren();
   for (const tab of [['room', 'This room'], ['global', 'Everywhere']]) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -623,12 +735,12 @@ function libraryBlock(snapshot) {
     button.setAttribute('aria-pressed', String(state.libraryTab === tab[0]));
     button.addEventListener('click', () => {
       state.libraryTab = tab[0];
-      renderStage(viewSnapshot(state.snapshot));
+      renderLibrary(viewSnapshot(state.snapshot));
     });
     tabs.append(button);
   }
-  const list = document.createElement('div');
-  list.className = 'library-list';
+  const list = $('library-list');
+  list.replaceChildren();
   const rows = state.libraryTab === 'room' ? snapshot.library.room : snapshot.library.global;
   for (const game of rows) {
     const row = document.createElement('div');
@@ -648,49 +760,85 @@ function libraryBlock(snapshot) {
     empty.textContent = 'Played games show up here.';
     list.append(empty);
   }
-  wrap.append(tabs, list);
-  return wrap;
 }
 
-function renderPlay(stage, snapshot) {
-  let bar = stage.querySelector('.stage-bar');
-  let frame = $('game-frame');
-  if (!frame) {
-    stage.replaceChildren();
-    bar = document.createElement('div');
-    bar.className = 'stage-bar';
-    const title = document.createElement('h2');
-    title.id = 'game-title';
-    const back = document.createElement('button');
-    back.id = 'return-lobby';
-    back.type = 'button';
-    back.className = 'secondary';
-    back.textContent = 'Return to lobby';
-    back.addEventListener('click', () => send({ type: 'return' }));
-    bar.append(title, back);
-    const stall = document.createElement('div');
-    stall.id = 'stall';
-    stall.className = 'stall';
-    stall.hidden = true;
-    const stallText = document.createElement('span');
-    stallText.id = 'stall-text';
-    const skip = document.createElement('button');
-    skip.type = 'button';
-    skip.textContent = 'Skip';
-    skip.addEventListener('click', () => send({ type: 'return' }));
-    stall.append(stallText, skip);
-    frame = document.createElement('iframe');
-    frame.id = 'game-frame';
-    frame.setAttribute('sandbox', 'allow-scripts');
-    frame.title = snapshot.activeGame.title;
-    stage.append(bar, stall, frame);
-    frame.addEventListener('load', () => {
-      state.lastBeat = Date.now();
-      armStall();
-      syncFrame('ready');
-    });
+function renderBuilding(snapshot) {
+  const box = $('build-status');
+  box.replaceChildren();
+  const job = snapshot.jobs[0];
+  if (!job) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No build yet. Write an idea, then press Build.';
+    box.append(empty);
+    return;
   }
+  const idea = document.createElement('p');
+  idea.textContent = job.idea;
+  box.append(idea);
+  for (const bot of job.bots) {
+    const card = document.createElement('div');
+    card.className = 'card card-row';
+    const name = document.createElement('strong');
+    name.textContent = bot.name;
+    const status = document.createElement('div');
+    status.className = statusClass(bot.status);
+    status.textContent = `${(bot.status || 'queued').replace('_', ' ')}${bot.error ? ` · ${bot.error}` : ''}`;
+    card.append(name, status);
+    box.append(card);
+  }
+  if (!job.bots.length) {
+    const waiting = document.createElement('p');
+    waiting.className = 'muted';
+    waiting.textContent = 'Sending the job…';
+    box.append(waiting);
+  }
+}
+
+function renderResults(snapshot) {
+  const result = snapshot.lastResult;
+  $('results-title').textContent = result?.title || 'Scores';
+  $('results-note').textContent = result?.note || '';
+  const round = $('results-round');
+  round.replaceChildren();
+  const scores = result?.scores && typeof result.scores === 'object' ? Object.entries(result.scores) : [];
+  if (!scores.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No points this round.';
+    round.append(empty);
+  } else {
+    for (const [id, value] of scores) {
+      const player = snapshot.players.find((item) => item.id === id) || snapshot.scores.find((item) => item.id === id);
+      const row = document.createElement('div');
+      row.className = 'score-pill';
+      row.textContent = `${player?.nickname || 'Player'} ${value}`;
+      round.append(row);
+    }
+  }
+  const total = $('results-total');
+  total.replaceChildren();
+  const kept = snapshot.scores.filter((row) => row.score);
+  if (!kept.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No one has points yet.';
+    total.append(empty);
+  } else {
+    for (const row of kept) {
+      const line = document.createElement('div');
+      line.className = 'score-pill';
+      line.textContent = `${row.nickname} ${row.score}`;
+      total.append(line);
+    }
+  }
+}
+
+function renderPlay(snapshot) {
+  const frame = $('game-frame');
+  if (!snapshot.activeGame || !frame) return;
   $('game-title').textContent = snapshot.activeGame.title;
+  frame.title = snapshot.activeGame.title;
   if (frame.dataset.key !== snapshot.activeGame.key) {
     frame.dataset.key = snapshot.activeGame.key;
     state.frameKey = '';
@@ -706,6 +854,11 @@ async function loadFrame(frame, active) {
     const html = await gameHtml(active);
     if (frame.dataset.key !== key) return;
     if (!state.bridge) state.bridge = await fetch(siteFile('shared/kit-bridge.js')).then((response) => response.text());
+    frame.addEventListener('load', () => {
+      state.lastBeat = Date.now();
+      armStall();
+      syncFrame('ready');
+    }, { once: true });
     frame.srcdoc = wrapGame(html, state.bridge);
   } catch (error) {
     toast(error.message || 'Could not open that game');
@@ -913,7 +1066,15 @@ async function openPrompt(botId) {
   state.botId = data.botId;
   $('bot-prompt').value = data.prompt;
   $('connect-error').hidden = true;
+  setConnectStep(1);
   $('connect-dialog').showModal();
+}
+
+function setConnectStep(step) {
+  $('connect-step-1').hidden = step !== 1;
+  $('connect-step-2').hidden = step !== 2;
+  $('connect-tab-1').setAttribute('aria-selected', String(step === 1));
+  $('connect-tab-2').setAttribute('aria-selected', String(step === 2));
 }
 
 function setRoomHash(code) {
@@ -984,10 +1145,38 @@ function build(background) {
   $('idea').dataset.pending = text;
   send({ type: 'idea', text });
   send({ type: 'build', background });
+  if (!background && state.snapshot?.mode !== 'playing') goMenu('building');
 }
 $('build').addEventListener('click', () => build(state.snapshot?.mode === 'playing'));
 $('build-next').addEventListener('click', () => build(true));
 $('connect-bot').addEventListener('click', () => openPrompt(null).catch((error) => toast(error.message)));
+$('connect-next').addEventListener('click', () => setConnectStep(2));
+$('connect-prev').addEventListener('click', () => setConnectStep(1));
+$('connect-tab-1').addEventListener('click', () => setConnectStep(1));
+$('connect-tab-2').addEventListener('click', () => setConnectStep(2));
+$('close-connect').addEventListener('click', () => $('connect-dialog').close());
+for (const button of document.querySelectorAll('.menu-tab[data-panel]')) {
+  button.addEventListener('click', () => showLobbyPanel(button.dataset.panel));
+}
+$('open-library').addEventListener('click', () => goMenu('library'));
+$('open-vote').addEventListener('click', () => goMenu('voting'));
+$('building-vote').addEventListener('click', () => goMenu('voting'));
+$('results-vote').addEventListener('click', () => goMenu('voting'));
+$('results-lobby').addEventListener('click', () => goBack());
+$('back').addEventListener('click', () => goBack());
+$('join-back').addEventListener('click', () => { location.hash = ''; });
+$('build-next-play').addEventListener('click', () => build(true));
+$('return-lobby').addEventListener('click', () => goBack());
+$('skip-game').addEventListener('click', () => send({ type: 'return' }));
+$('resume-play').addEventListener('click', () => {
+  state.paused = false;
+  $('pause-menu').hidden = true;
+});
+$('confirm-leave').addEventListener('click', () => {
+  state.paused = false;
+  $('pause-menu').hidden = true;
+  send({ type: 'return' });
+});
 $('copy-prompt').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText($('bot-prompt').value);
@@ -1078,33 +1267,59 @@ window.addEventListener('pagehide', () => {
 });
 
 function route() {
-  const code = roomFromLocation();
-  if (!code) {
+  const parsed = parseLocation();
+  if (!parsed.code) {
     leaveChannel();
     state.code = null;
+    state.snapshot = null;
+    state.menu = 'lobby';
+    state.screen = 'home';
     show('home');
     document.title = 'Roundhouse';
     return;
   }
-  state.code = code;
-  const existing = loadSession(code);
+  state.menu = parsed.menu || 'lobby';
+  if (state.code === parsed.code && state.session?.sessionToken && state.channel) {
+    paint();
+    return;
+  }
+  state.code = parsed.code;
+  const existing = loadSession(parsed.code);
   if (existing?.sessionToken) {
-    enterRoom(code, existing).catch((error) => {
+    enterRoom(parsed.code, existing).catch((error) => {
       toast(error.message);
       if (/join the room/i.test(error.message)) {
-        localStorage.removeItem(`roundhouse:${code}`);
-        $('join-code-label').textContent = code;
+        localStorage.removeItem(`roundhouse:${parsed.code}`);
+        $('join-code-label').textContent = parsed.code;
         $('join-error').hidden = false;
         $('join-error').textContent = error.message;
+        state.screen = 'join';
         show('join');
       }
     });
     return;
   }
-  $('join-code-label').textContent = code;
+  $('join-code-label').textContent = parsed.code;
   $('join-error').hidden = true;
+  state.screen = 'join';
   show('join');
 }
+
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if ($('connect-dialog').open) {
+    $('connect-dialog').close();
+    event.preventDefault();
+    return;
+  }
+  const typing = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+  if (typing) {
+    document.activeElement.blur();
+    return;
+  }
+  event.preventDefault();
+  goBack();
+});
 
 window.addEventListener('hashchange', () => {
   if (state.ignoreHash) {

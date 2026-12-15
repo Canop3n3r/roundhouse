@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <section id="home" class="home">
+  <section id="home" class="screen home">
     <div class="home-card">
       <p class="eyebrow">Party games, built between rounds</p>
       <h1>Roundhouse</h1>
@@ -32,7 +32,8 @@
     </div>
   </section>
 
-  <section id="join-screen" class="home" hidden>
+  <section id="join-screen" class="screen home" hidden>
+    <button id="join-back" class="back-floating secondary" type="button">Back</button>
     <div class="home-card">
       <p class="eyebrow">You are invited</p>
       <h1 id="join-code-label">Room</h1>
@@ -45,64 +46,170 @@
     </div>
   </section>
 
-  <section id="app" class="shell" hidden>
+  <section id="app" class="screen shell" hidden>
     <header class="top">
+      <button id="back" class="secondary back" type="button" hidden>Back</button>
       <div class="brand">Roundhouse</div>
       <button id="room-code" class="ticket" type="button" title="Copy invite link"></button>
       <div id="presence" class="presence"></div>
       <div id="scores" class="scores"></div>
     </header>
-    <div class="body">
-      <main id="stage" class="stage"></main>
-      <aside class="rail">
-        <div id="chat-log" class="chat-log" aria-live="polite"></div>
-        <form id="chat-form" class="chat-form">
-          <input id="chat-text" maxlength="500" autocomplete="off" placeholder="Pitch a game…" aria-label="Chat">
-          <button type="submit">Send</button>
-        </form>
-        <label class="idea-label" for="idea">Idea for the next game</label>
-        <textarea id="idea" maxlength="1000" placeholder="Or leave this empty and Build will use the recent chat."></textarea>
-        <div class="build-row">
-          <button id="build" type="button">Build</button>
-          <button id="build-next" type="button" class="secondary">Build next</button>
+
+    <div id="screen-lobby" class="room-screen">
+      <div class="lobby-layout">
+        <nav class="menu" aria-label="Lobby">
+          <button type="button" class="menu-tab" data-panel="play">Play</button>
+          <button type="button" class="menu-tab" data-panel="chat">Chat</button>
+          <button type="button" class="menu-tab" data-panel="idea">Idea</button>
+          <button type="button" class="menu-tab" data-panel="players">Players</button>
+          <button type="button" class="menu-tab" data-panel="bots">Bots</button>
+          <button id="open-library" type="button" class="menu-tab">Library</button>
+          <button id="open-vote" type="button" class="menu-tab" hidden>Vote</button>
+        </nav>
+        <div class="lobby-stage">
+          <div id="panel-play" class="panel">
+            <div class="lobby-hero">
+              <h2>What are we playing?</h2>
+              <p class="muted">Start a built-in, or pitch a game in Chat and send it to the bots.</p>
+              <p id="last-result" class="last-result" hidden></p>
+            </div>
+            <div id="builtin-grid" class="builtin-grid"></div>
+          </div>
+          <div id="panel-chat" class="panel" hidden>
+            <div id="chat-log" class="chat-log" aria-live="polite"></div>
+            <form id="chat-form" class="chat-form">
+              <input id="chat-text" maxlength="500" autocomplete="off" placeholder="Pitch a game…" aria-label="Chat">
+              <button type="submit">Send</button>
+            </form>
+          </div>
+          <div id="panel-idea" class="panel" hidden>
+            <label class="idea-label" for="idea">Idea for the next game</label>
+            <textarea id="idea" maxlength="1000" placeholder="Or leave this empty and Build will use the recent chat."></textarea>
+            <div class="build-row">
+              <button id="build" type="button">Build</button>
+              <button id="build-next" type="button" class="secondary">Build next</button>
+            </div>
+            <p class="muted">Build next keeps the current round on stage and holds the new game until the lobby.</p>
+          </div>
+          <div id="panel-players" class="panel" hidden>
+            <h2>Players</h2>
+            <div id="player-list" class="stack-list"></div>
+          </div>
+          <div id="panel-bots" class="panel" hidden>
+            <div class="panel-head">
+              <h2>Builder bots</h2>
+              <button id="connect-bot" type="button">Connect your builder bot</button>
+            </div>
+            <div id="bot-list" class="stack-list"></div>
+          </div>
         </div>
-      </aside>
+      </div>
     </div>
-    <footer class="floor">
-      <div class="floor-col">
-        <div class="floor-head">
-          <h2>Builder bots</h2>
-          <button id="connect-bot" type="button">Connect your builder bot</button>
+
+    <div id="screen-building" class="room-screen" hidden>
+      <div class="page-card">
+        <p class="eyebrow">Waiting on the bots</p>
+        <h2>Building</h2>
+        <p class="muted">Each connected bot has three minutes. Delivered games wait here until someone plays one.</p>
+        <div id="build-status" class="stack-list"></div>
+        <div class="build-row">
+          <button id="building-vote" type="button" hidden>Go to voting</button>
         </div>
-        <div id="bot-list" class="bot-list"></div>
       </div>
-      <div class="floor-col">
-        <h2>Delivered games</h2>
-        <div id="submissions" class="submissions"></div>
+    </div>
+
+    <div id="screen-voting" class="room-screen" hidden>
+      <div class="page-card">
+        <p class="eyebrow">Pick the next round</p>
+        <h2>Voting</h2>
+        <p class="muted">A majority of connected players launches a game. The host can start one now.</p>
+        <div id="submissions" class="stack-list"></div>
       </div>
-    </footer>
+    </div>
+
+    <div id="screen-results" class="room-screen" hidden>
+      <div class="page-card">
+        <p class="eyebrow">Round over</p>
+        <h2 id="results-title">Scores</h2>
+        <p id="results-note" class="muted"></p>
+        <div id="results-round" class="stack-list"></div>
+        <h3>Room total</h3>
+        <div id="results-total" class="stack-list"></div>
+        <div class="build-row">
+          <button id="results-lobby" type="button">Back to lobby</button>
+          <button id="results-vote" type="button" class="secondary" hidden>Vote on new games</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="screen-library" class="room-screen" hidden>
+      <div class="page-card">
+        <p class="eyebrow">Played games</p>
+        <h2>Library</h2>
+        <div id="library-tabs" class="tabs"></div>
+        <div id="library-list" class="stack-list"></div>
+      </div>
+    </div>
+
+    <div id="screen-playing" class="room-screen play-screen" hidden>
+      <div class="stage-bar">
+        <h2 id="game-title"></h2>
+        <div class="build-row">
+          <button id="build-next-play" type="button" class="secondary">Build next</button>
+          <button id="return-lobby" type="button" class="secondary">Back</button>
+        </div>
+      </div>
+      <div id="stall" class="stall" hidden>
+        <span id="stall-text"></span>
+        <button id="skip-game" type="button">Skip</button>
+      </div>
+      <iframe id="game-frame" sandbox="allow-scripts" title="Game"></iframe>
+      <div id="pause-menu" class="overlay" hidden>
+        <div class="menu-card">
+          <p class="eyebrow">Paused</p>
+          <h2>Leave this round?</h2>
+          <p class="muted">Returning sends the whole room back to the lobby. Points already scored are kept.</p>
+          <div class="build-row">
+            <button id="resume-play" type="button">Resume</button>
+            <button id="confirm-leave" type="button" class="secondary">Return to lobby</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <dialog id="connect-dialog">
-    <form method="dialog" class="dialog-card">
+    <div class="dialog-card">
+      <p class="eyebrow">Bring your own bot</p>
       <h2>Connect your builder bot</h2>
-      <p>Paste this whole prompt into your Grok Bot. It creates a webhook routine and replies with a URL and a key. Paste those here. Roundhouse never calls an AI model itself.</p>
-      <textarea id="bot-prompt" readonly></textarea>
-      <div class="dialog-actions">
-        <button id="copy-prompt" type="button" class="secondary">Copy prompt</button>
-        <a href="bot.md" target="_blank" rel="noopener">Bot API</a>
-        <a href="kit.md" target="_blank" rel="noopener">Game kit</a>
+      <div class="steps" role="tablist">
+        <button id="connect-tab-1" type="button" aria-selected="true">1. Prompt</button>
+        <button id="connect-tab-2" type="button" aria-selected="false">2. Webhook</button>
       </div>
-      <label for="webhook-url">Webhook URL</label>
-      <input id="webhook-url" placeholder="https://…" autocomplete="off">
-      <label for="webhook-secret">Webhook secret <span>optional</span></label>
-      <input id="webhook-secret" placeholder="Bearer key, if the routine has one" autocomplete="off">
-      <p id="connect-error" class="form-error" hidden></p>
-      <div class="dialog-actions">
-        <button id="save-bot" type="button">Save bot</button>
-        <button id="close-connect" type="submit" class="secondary" value="cancel">Close</button>
+      <div id="connect-step-1" class="connect-step">
+        <p>Paste this whole prompt into your Grok Bot. It creates a webhook routine and replies with a URL and a key. Roundhouse never calls an AI model itself.</p>
+        <textarea id="bot-prompt" readonly></textarea>
+        <div class="dialog-actions">
+          <button id="copy-prompt" type="button" class="secondary">Copy prompt</button>
+          <a href="bot.md" target="_blank" rel="noopener">Bot API</a>
+          <a href="kit.md" target="_blank" rel="noopener">Game kit</a>
+          <button id="connect-next" type="button">Next</button>
+        </div>
       </div>
-    </form>
+      <div id="connect-step-2" class="connect-step" hidden>
+        <p>Paste the two lines your bot replied with.</p>
+        <label for="webhook-url">Webhook URL</label>
+        <input id="webhook-url" placeholder="https://…" autocomplete="off">
+        <label for="webhook-secret">Webhook secret <span>optional</span></label>
+        <input id="webhook-secret" placeholder="Bearer key, if the routine has one" autocomplete="off">
+        <p id="connect-error" class="form-error" hidden></p>
+        <div class="dialog-actions">
+          <button id="connect-prev" type="button" class="secondary">Back</button>
+          <button id="save-bot" type="button">Save bot</button>
+          <button id="close-connect" type="button" class="secondary">Close</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <p id="toast" class="toast" hidden></p>
