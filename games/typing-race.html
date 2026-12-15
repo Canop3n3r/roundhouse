@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Typing race</title>
+  <style>
+    body { margin: 0; min-height: 100vh; background: #14110e; color: #f6efe4; font-family: Georgia, "Iowan Old Style", serif; }
+    main { max-width: 46rem; margin: 0 auto; padding: 1.5rem; }
+    h1 { font-size: clamp(1.6rem, 4vw, 2.4rem); line-height: 1.25; min-height: 4.5rem; }
+    .meta { display: flex; justify-content: space-between; color: #b5a89a; }
+    input { width: 100%; box-sizing: border-box; font: 1.2rem/1.4 Georgia, serif; padding: 0.7rem; border-radius: 10px; border: 1px solid #3d3329; background: #221c16; color: #f6efe4; }
+    .row { display: grid; grid-template-columns: 7rem 1fr 3rem; gap: 0.5rem; align-items: center; margin: 0.35rem 0; }
+    .bar { height: 0.55rem; background: #2c241c; border-radius: 99px; overflow: hidden; }
+    .bar span { display: block; height: 100%; background: #ff4d2e; }
+    .done { color: #8fd18a; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="meta"><span id="clock">Get ready</span><span id="place"></span></div>
+  <h1 id="sentence">Waiting for the line…</h1>
+  <input id="box" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type it here" disabled>
+  <div id="board"></div>
+</main>
+<script>
+var LINES = [
+  'friends in far rooms still share one buzzer',
+  'the quick bot baked a bright round of games',
+  'type the whole line before the clock gives up',
+  'noodles are a perfectly serious sport tonight',
+  'keep your eyes on the sentence not the score'
+];
+var started = false;
+var ended = false;
+var sentence = '';
+
+function correctCount(value) {
+  var n = 0;
+  while (n < value.length && n < sentence.length && value[n] === sentence[n]) n += 1;
+  return n;
+}
+
+function render(state) {
+  sentence = state.sentence || '';
+  var title = document.getElementById('sentence');
+  if (sentence && title.textContent !== sentence) title.textContent = sentence;
+  document.getElementById('box').disabled = !sentence || ended;
+  var progress = state.progress || {};
+  var finishes = state.finishes || [];
+  var board = document.getElementById('board');
+  board.textContent = '';
+  kit.players.forEach(function (player) {
+    var row = document.createElement('div');
+    row.className = 'row';
+    var name = document.createElement('span');
+    name.style.color = player.color;
+    name.textContent = player.nickname;
+    var bar = document.createElement('div');
+    bar.className = 'bar';
+    var fill = document.createElement('span');
+    var n = progress[player.id] || 0;
+    fill.style.width = sentence ? Math.min(100, (n / sentence.length) * 100) + '%' : '0';
+    bar.appendChild(fill);
+    var mark = document.createElement('span');
+    var place = finishes.indexOf(player.id);
+    mark.textContent = place === -1 ? String(n) : '#' + (place + 1);
+    if (place !== -1) mark.className = 'done';
+    row.append(name, bar, mark);
+    board.appendChild(row);
+  });
+}
+
+kit.onReady(function () {
+  kit.onState(render);
+  kit.onScores(function () {});
+  var box = document.getElementById('box');
+  var lastSend = 0;
+  box.addEventListener('paste', function (event) { event.preventDefault(); });
+  box.addEventListener('input', function () {
+    if (!sentence) return;
+    var n = correctCount(box.value);
+    if (box.value.length !== n) box.value = sentence.slice(0, n);
+    var now = Date.now();
+    if (now - lastSend < 70 && n < sentence.length) return;
+    lastSend = now;
+    kit.broadcast('progress', { n: n });
+  });
+  kit.onEvent(function (event) {
+    if (!kit.isHost || event.name !== 'progress' || ended) return;
+    var state = kit.state || {};
+    var progress = Object.assign({}, state.progress || {});
+    var finishes = (state.finishes || []).slice();
+    progress[event.from] = event.data.n;
+    if (event.data.n >= sentence.length && finishes.indexOf(event.from) === -1) {
+      finishes.push(event.from);
+      var points = [5, 3, 2, 1][finishes.length - 1] || 1;
+      kit.addScore(event.from, points);
+    }
+    kit.setState({ sentence: sentence, progress: progress, finishes: finishes });
+    if (finishes.length >= kit.players.length && kit.players.length) {
+      ended = true;
+      kit.endGame({ note: 'everyone finished' });
+    }
+  });
+  kit.timer.onTick(function (remaining) {
+    document.getElementById('clock').textContent = Math.ceil(remaining / 1000) + 's';
+    if (remaining === 0 && kit.isHost && !ended) {
+      ended = true;
+      kit.endGame({ note: 'time' });
+    }
+  });
+  if (kit.isHost && !started) {
+    started = true;
+    if (!kit.state.sentence) {
+      sentence = LINES[Math.floor(Math.random() * LINES.length)];
+      kit.setState({ sentence: sentence, progress: {}, finishes: [] });
+      kit.timer.start(40000);
+    } else {
+      sentence = kit.state.sentence;
+    }
+  }
+});
+</script>
+</body>
+</html>

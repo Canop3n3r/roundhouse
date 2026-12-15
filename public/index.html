@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roundhouse</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect fill='%2314110e' width='32' height='32' rx='6'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%23ff4d2e' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <section id="home" class="home">
+    <div class="home-card">
+      <p class="eyebrow">Party games, built between rounds</p>
+      <h1>Roundhouse</h1>
+      <p class="lede">Pick a nickname, open a room, and send the link. Your friends play on their own computers. Their bots write the next game while you play this one.</p>
+      <form id="create-form" class="stack">
+        <label for="nick">Your nickname</label>
+        <input id="nick" name="nick" maxlength="20" autocomplete="off" required placeholder="Ada">
+        <button id="create-room" type="submit">Create a room</button>
+      </form>
+      <form id="join-home-form" class="stack join-row">
+        <label for="join-code">Have a code?</label>
+        <div class="inline">
+          <input id="join-code" maxlength="5" autocomplete="off" placeholder="K7MQ2" aria-label="Room code">
+          <button id="join-home" type="submit">Join</button>
+        </div>
+      </form>
+      <p class="fine">No account. Anyone with the link can enter. Desktop Chrome.</p>
+    </div>
+  </section>
+
+  <section id="join-screen" class="home" hidden>
+    <div class="home-card">
+      <p class="eyebrow">You are invited</p>
+      <h1 id="join-code-label">Room</h1>
+      <form id="join-form" class="stack">
+        <label for="join-nick">Your nickname</label>
+        <input id="join-nick" maxlength="20" autocomplete="off" required placeholder="Ben">
+        <button id="join-room" type="submit">Join room</button>
+      </form>
+      <p id="join-error" class="form-error" hidden></p>
+    </div>
+  </section>
+
+  <section id="app" class="shell" hidden>
+    <header class="top">
+      <div class="brand">Roundhouse</div>
+      <button id="room-code" class="ticket" type="button" title="Copy invite link"></button>
+      <div id="presence" class="presence"></div>
+      <div id="scores" class="scores"></div>
+    </header>
+    <div class="body">
+      <main id="stage" class="stage"></main>
+      <aside class="rail">
+        <div id="chat-log" class="chat-log" aria-live="polite"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-text" maxlength="500" autocomplete="off" placeholder="Pitch a game…" aria-label="Chat">
+          <button type="submit">Send</button>
+        </form>
+        <label class="idea-label" for="idea">Idea for the next game</label>
+        <textarea id="idea" maxlength="1000" placeholder="Or leave this empty and Build will use the recent chat."></textarea>
+        <div class="build-row">
+          <button id="build" type="button">Build</button>
+          <button id="build-next" type="button" class="secondary">Build next</button>
+        </div>
+      </aside>
+    </div>
+    <footer class="floor">
+      <div class="floor-col">
+        <div class="floor-head">
+          <h2>Builder bots</h2>
+          <button id="connect-bot" type="button">Connect your builder bot</button>
+        </div>
+        <div id="bot-list" class="bot-list"></div>
+      </div>
+      <div class="floor-col">
+        <h2>Delivered games</h2>
+        <div id="submissions" class="submissions"></div>
+      </div>
+    </footer>
+  </section>
+
+  <dialog id="connect-dialog">
+    <form method="dialog" class="dialog-card">
+      <h2>Connect your builder bot</h2>
+      <p>Paste this whole prompt into your Grok Bot. It creates a webhook routine and replies with a URL and a key. Paste those here. Roundhouse never calls an AI model itself.</p>
+      <textarea id="bot-prompt" readonly></textarea>
+      <div class="dialog-actions">
+        <button id="copy-prompt" type="button" class="secondary">Copy prompt</button>
+        <a href="/bot.md" target="_blank" rel="noopener">Bot API</a>
+        <a href="/kit.md" target="_blank" rel="noopener">Game kit</a>
+      </div>
+      <label for="webhook-url">Webhook URL</label>
+      <input id="webhook-url" placeholder="https://…" autocomplete="off">
+      <label for="webhook-secret">Webhook secret <span>optional</span></label>
+      <input id="webhook-secret" placeholder="Bearer key, if the routine has one" autocomplete="off">
+      <p id="connect-error" class="form-error" hidden></p>
+      <div class="dialog-actions">
+        <button id="save-bot" type="button">Save bot</button>
+        <button id="close-connect" type="submit" class="secondary" value="cancel">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <p id="toast" class="toast" hidden></p>
+  <script src="/app.js"></script>
+</body>
+</html>

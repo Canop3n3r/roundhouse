@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Buzzer</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #14110e; color: #f6efe4; font-family: Georgia, serif; }
+    main { width: min(36rem, calc(100% - 2rem)); text-align: center; }
+    button#hit {
+      width: min(18rem, 80vw); height: min(18rem, 80vw); border-radius: 50%;
+      border: 0; font: 700 2rem/1 Georgia, serif; background: #e6b325; color: #14110e;
+    }
+    button.go { background: #8fd18a; }
+    button.bad { background: #ff4d2e; color: #f6efe4; }
+    #board { color: #b5a89a; min-height: 1.4rem; }
+    h1 { font-size: clamp(2rem, 6vw, 4rem); margin: 0.2rem 0 1rem; }
+  </style>
+</head>
+<body>
+<main>
+  <p id="round">Round 1 of 5</p>
+  <h1 id="word">Wait</h1>
+  <button id="hit" type="button">Hold</button>
+  <p id="board"></p>
+</main>
+<script>
+var TOTAL = 5;
+var started = false;
+var deadline = null;
+var resolved = false;
+
+function locked() {
+  return kit.state && Array.isArray(kit.state.locked) && kit.me && kit.state.locked.indexOf(kit.me.id) !== -1;
+}
+
+function paint(state) {
+  var word = document.getElementById('word');
+  var button = document.getElementById('hit');
+  document.getElementById('round').textContent = 'Round ' + ((state && state.round) || 1) + ' of ' + TOTAL;
+  button.className = '';
+  if (!state || state.phase === 'wait') {
+    word.textContent = 'Wait';
+    button.textContent = 'Hold';
+  } else if (state.phase === 'go') {
+    word.textContent = 'Go';
+    button.textContent = 'Hit';
+    button.className = 'go';
+  } else if (state.phase === 'result') {
+    word.textContent = state.message || 'Next';
+    button.textContent = state.winner ? 'Nice' : '…';
+    button.className = state.falseStart ? 'false bad' : 'go';
+  }
+  if (locked()) button.textContent = 'Out';
+}
+
+kit.onReady(function () {
+  kit.onState(paint);
+  kit.onScores(function (rows) {
+    document.getElementById('board').textContent = rows.map(function (row) {
+      return row.nickname + ' ' + row.score;
+    }).join(' · ');
+  });
+  kit.timer.onStart(function (info) { deadline = info.deadline; });
+  kit.timer.onTick(function (remaining) {
+    if (remaining === 0 && kit.isHost && kit.state && kit.state.phase === 'wait') {
+      kit.setState(Object.assign({}, kit.state, { phase: 'go' }));
+    }
+  });
+  document.getElementById('hit').addEventListener('click', function () {
+    if (locked() || (kit.state && kit.state.phase === 'result')) return;
+    kit.broadcast('hit', {});
+  });
+  kit.onEvent(function (event) {
+    if (!kit.isHost || event.name !== 'hit' || resolved) return;
+    var state = kit.state || {};
+    if (!deadline) return;
+    var lockedIds = (state.locked || []).slice();
+    if (lockedIds.indexOf(event.from) !== -1) return;
+    if (event.at < deadline) {
+      lockedIds.push(event.from);
+      kit.addScore(event.from, -1);
+      kit.setState({
+        phase: 'result', round: state.round, locked: lockedIds, winner: null,
+        falseStart: true, message: 'Too soon'
+      });
+      window.setTimeout(function () {
+        if (kit.isHost) arm(state.round, lockedIds);
+      }, 900);
+      return;
+    }
+    if (state.phase === 'result' && state.winner) return;
+    resolved = true;
+    kit.addScore(event.from, 3);
+    var winner = kit.players.filter(function (player) { return player.id === event.from; })[0];
+    kit.setState({
+      phase: 'result', round: state.round, locked: lockedIds, winner: event.from,
+      falseStart: false, message: (winner ? winner.nickname : 'Someone') + ' hit it'
+    });
+    window.setTimeout(function () {
+      if (!kit.isHost) return;
+      if (state.round >= TOTAL) kit.endGame({ note: 'five rounds' });
+      else arm(state.round + 1, []);
+    }, 1400);
+  });
+  function arm(round, lockedIds) {
+    resolved = false;
+    deadline = null;
+    var wait = 1200 + Math.floor(Math.random() * 2800);
+    kit.setState({ phase: 'wait', round: round, locked: lockedIds || [], winner: null, message: '', falseStart: false });
+    kit.timer.start(wait);
+  }
+  if (kit.isHost && !started) {
+    started = true;
+    if (!kit.state.round) arm(1, []);
+  }
+});
+</script>
+</body>
+</html>
