@@ -12,13 +12,36 @@
 </head>
 <body>
   <section id="home" class="screen home">
-    <div class="home-card">
+    <div id="gate" class="home-card">
       <p class="eyebrow">Party games, built between rounds</p>
       <h1>Roundhouse</h1>
-      <p class="lede">Pick a nickname, open a room, and send the link. Your friends play on their own computers. Their bots write the next game while you play this one.</p>
+      <p class="lede">Sign in once. Your name and your builder bot stay with you, and any game a bot delivers is open to every player.</p>
+      <div class="tabs" role="tablist">
+        <button id="show-signup" type="button" aria-pressed="true">Create account</button>
+        <button id="show-signin" type="button" aria-pressed="false">Sign in</button>
+      </div>
+      <form id="signup-form" class="stack">
+        <label for="signup-nick">Nickname</label>
+        <input id="signup-nick" maxlength="20" autocomplete="username" required placeholder="Ada">
+        <label for="signup-password">Password</label>
+        <input id="signup-password" type="password" minlength="6" maxlength="72" autocomplete="new-password" required>
+        <button id="signup-button" type="submit">Create account</button>
+      </form>
+      <form id="signin-form" class="stack" hidden>
+        <label for="signin-nick">Nickname</label>
+        <input id="signin-nick" maxlength="20" autocomplete="username" required placeholder="Ada">
+        <label for="signin-password">Password</label>
+        <input id="signin-password" type="password" minlength="6" maxlength="72" autocomplete="current-password" required>
+        <button id="signin-button" type="submit">Sign in</button>
+      </form>
+      <p id="auth-error" class="form-error" hidden></p>
+      <p class="fine">Desktop Chrome. The password stays on the server. This browser keeps only a sign-in token.</p>
+    </div>
+    <div id="hub" class="home-card" hidden>
+      <p class="eyebrow">Signed in</p>
+      <h1 id="hub-name">Player</h1>
+      <p id="hub-bot" class="lede"></p>
       <form id="create-form" class="stack">
-        <label for="nick">Your nickname</label>
-        <input id="nick" name="nick" maxlength="20" autocomplete="off" required placeholder="Ada">
         <button id="create-room" type="submit">Create a room</button>
       </form>
       <form id="join-home-form" class="stack join-row">
@@ -28,7 +51,10 @@
           <button id="join-home" type="submit">Join</button>
         </div>
       </form>
-      <p class="fine">No account. Anyone with the link can enter. Desktop Chrome.</p>
+      <div class="build-row">
+        <button id="open-catalog" type="button" class="secondary">Built games</button>
+        <button id="sign-out" type="button" class="secondary">Sign out</button>
+      </div>
     </div>
   </section>
 
@@ -37,13 +63,40 @@
     <div class="home-card">
       <p class="eyebrow">You are invited</p>
       <h1 id="join-code-label">Room</h1>
+      <p class="lede">Sign in with the account that has your builder bot, then you’ll be in the room.</p>
       <form id="join-form" class="stack">
-        <label for="join-nick">Your nickname</label>
-        <input id="join-nick" maxlength="20" autocomplete="off" required placeholder="Ben">
-        <button id="join-room" type="submit">Join room</button>
+        <label for="join-nick">Nickname</label>
+        <input id="join-nick" maxlength="20" autocomplete="username" required placeholder="Ben">
+        <label for="join-password">Password</label>
+        <input id="join-password" type="password" minlength="6" maxlength="72" autocomplete="current-password" required>
+        <div class="build-row">
+          <button id="join-room" type="submit">Sign in and join</button>
+          <button id="join-create" type="button" class="secondary">Create account and join</button>
+        </div>
       </form>
       <p id="join-error" class="form-error" hidden></p>
     </div>
+  </section>
+
+  <section id="catalog" class="screen shell" hidden>
+    <header class="top">
+      <button id="catalog-back" class="secondary back" type="button">Back</button>
+      <div class="brand">Roundhouse</div>
+    </header>
+    <div class="page-card">
+      <p class="eyebrow">Every room</p>
+      <h2>Built games</h2>
+      <p class="muted">A bot game is here as soon as it is delivered. You can open it even if you were not in that room.</p>
+      <div id="catalog-list" class="stack-list"></div>
+    </div>
+  </section>
+
+  <section id="solo" class="screen play-screen" hidden>
+    <div class="stage-bar">
+      <h2 id="solo-title"></h2>
+      <button id="solo-back" class="secondary" type="button">Back</button>
+    </div>
+    <iframe id="solo-frame" sandbox="allow-scripts" title="Game"></iframe>
   </section>
 
   <section id="app" class="screen shell" hidden>

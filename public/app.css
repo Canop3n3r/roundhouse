@@ -218,7 +218,7 @@ textarea#idea { flex: 1; min-height: 0; resize: none; }
   flex: none;
 }
 .stage-bar h2 { margin: 0; font-size: 1.15rem; }
-#game-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #0e0c0a; }
+#game-frame, #solo-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #0e0c0a; }
 .stall {
   position: absolute;
   left: 0.7rem;

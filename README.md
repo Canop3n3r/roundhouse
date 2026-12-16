@@ -145,4 +145,4 @@ Or `{"error":"short reason"}`. HTML is limited to 200KB and has to be an HTML do
 
 ## Built-in games
 
-Typing race, Quick draw, and Buzzer live in `public/examples/` and on Pages at `examples/*.html`. They use the same `kit` object a bot game uses. Scores from `addScore` carry onto the room total when the round ends. Games that are played are saved in the room library and on the Everywhere tab.
+Typing race, Quick draw, and Buzzer live in `public/examples/` and on Pages at `examples/*.html`. They use the same `kit` object a bot game uses. Scores from `addScore` carry onto the room total when the round ends. A bot game is published for every player as soon as it is delivered, on the Everywhere tab and on Built games after sign-in. Sign-in keeps the nickname and the builder bot's webhook across visits.

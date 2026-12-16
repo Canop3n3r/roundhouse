@@ -1,8 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.120.0';
 import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from './config.js';
-import { reduce } from './shared/kit-sync.js';
+import { createMatch, reduce } from './shared/kit-sync.js';
 import { wrapGame } from './shared/sandbox.js';
-import { backTarget, parseHash, resolveScreen, roomHash } from './shared/screens.js';
+import { backTarget, parseDestination, parseHash, resolveScreen, roomHash } from './shared/screens.js';
 import { decryptJson, encryptJson, newWhisperKey } from './shared/whisper.js';
 
 const $ = (id) => document.getElementById(id);
@@ -36,6 +36,11 @@ const state = {
   lobbyTab: 'play',
   paused: false,
   screen: 'home',
+  account: null,
+  accountReady: false,
+  solo: false,
+  soloMatch: null,
+  soloKey: '',
 };
 
 const BUILTINS = [
@@ -77,7 +82,84 @@ function loadSession(code) {
 }
 
 function saveSession(code, session) {
-  localStorage.setItem(`roundhouse:${code}`, JSON.stringify(session));
+  const stored = state.account?.id ? { ...session, accountId: state.account.id } : session;
+  localStorage.setItem(`roundhouse:${code}`, JSON.stringify(stored));
+}
+
+function loadAccount() {
+  try {
+    return JSON.parse(localStorage.getItem('roundhouse:account') || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function saveAccount(account) {
+  state.account = account;
+  if (account?.token) localStorage.setItem('roundhouse:account', JSON.stringify(account));
+  else localStorage.removeItem('roundhouse:account');
+}
+
+function adoptAccount(data, token) {
+  if (!data?.id) return null;
+  const account = {
+    id: data.id,
+    nickname: data.nickname,
+    color: data.color,
+    token: token || data.token,
+    bot: data.bot || { connected: false, webhookUrl: null },
+  };
+  saveAccount(account);
+  return account;
+}
+
+async function ensureAccount() {
+  if (state.accountReady) return state.account;
+  state.accountReady = true;
+  const saved = loadAccount();
+  if (!saved?.token) return null;
+  try {
+    const data = await rpc('resume_account', { p_token: saved.token });
+    if (!data?.id) {
+      saveAccount(null);
+      return null;
+    }
+    return adoptAccount(data, saved.token);
+  } catch {
+    saveAccount(null);
+    return null;
+  }
+}
+
+function paintAccount() {
+  const account = state.account;
+  const gate = $('gate');
+  const hub = $('hub');
+  if (!gate || !hub) return;
+  gate.hidden = !!account;
+  hub.hidden = !account;
+  if (!account) return;
+  $('hub-name').textContent = account.nickname;
+  const url = account.bot?.webhookUrl || '';
+  $('hub-bot').textContent = account.bot?.connected
+    ? `Builder bot saved${url ? ` · ${url}` : ''}. It joins every room you enter.`
+    : 'No builder bot yet. Connect one in a room and it stays on this account.';
+}
+
+function authError(id, error) {
+  const el = $(id);
+  el.hidden = !error;
+  el.textContent = error ? error.message || String(error) : '';
+}
+
+async function signUp(nickname, password) {
+  const data = await rpc('sign_up', { p_nickname: nickname, p_password: password });
+  return adoptAccount(data, data.token);
+}
+
+async function signIn(nickname, password) {
+  const data = await rpc('sign_in', { p_nickname: nickname, p_password: password });
+  return adoptAccount(data, data.token);
 }
 
 function toast(text) {
@@ -89,12 +171,16 @@ function toast(text) {
 }
 
 function show(name) {
-  $('home').hidden = name !== 'home';
-  $('join-screen').hidden = name !== 'join';
-  $('app').hidden = name !== 'app';
-  if (name === 'home') markScreen($('home'));
-  else if (name === 'join') markScreen($('join-screen'));
-  if (name !== 'app') document.body.dataset.screen = name;
+  const ids = { home: 'home', join: 'join-screen', app: 'app', catalog: 'catalog', solo: 'solo' };
+  for (const [key, id] of Object.entries(ids)) {
+    $(id).hidden = key !== name;
+  }
+  if (name !== 'app') {
+    markScreen($(ids[name] || $('home')));
+    document.body.dataset.screen = name;
+    state.screen = name;
+  }
+  if (name !== 'solo') state.solo = false;
 }
 
 function markScreen(el) {
@@ -270,8 +356,8 @@ async function loadAndApply() {
     supabase.from('job_bots').select('job_id, bot_id, status, error, updated_at').eq('room_code', code),
     supabase.from('submissions').select('id, job_id, bot_id, title, created_at, picked').eq('room_code', code).order('created_at', { ascending: false }).limit(20),
     supabase.from('votes').select('submission_id, player_id').eq('room_code', code),
-    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count').or(`builtin_key.not.is.null,room_code.eq.${code}`),
-    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count').is('builtin_key', null).order('played_at', { ascending: false }).limit(30),
+    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count, published_at').or(`builtin_key.not.is.null,room_code.eq.${code}`),
+    supabase.from('library').select('id, room_code, title, source, builtin_key, played_at, play_count, published_at').eq('source', 'bot').order('published_at', { ascending: false }).limit(40),
   ]);
   const failed = [room, players, messages, bots, jobs, jobBots, submissions, votes, roomLibrary, globalLibrary].find((result) => result.error);
   if (failed) throw new Error(cleanError(failed.error.message));
@@ -396,6 +482,7 @@ function mapLibrary(row) {
     source: row.source,
     builtinKey: row.builtin_key,
     playedAt: row.played_at ? Date.parse(row.played_at) : 0,
+    publishedAt: row.published_at ? Date.parse(row.published_at) : 0,
     playCount: row.play_count,
     roomCode: row.room_code,
   };
@@ -406,7 +493,7 @@ function sortRoomLibrary(rows) {
     const aBuiltin = a.builtinKey ? 0 : 1;
     const bBuiltin = b.builtinKey ? 0 : 1;
     if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
-    return (b.playedAt || 0) - (a.playedAt || 0);
+    return (b.publishedAt || b.playedAt || 0) - (a.publishedAt || a.playedAt || 0);
   });
 }
 
@@ -511,6 +598,14 @@ function goBack() {
     $('connect-dialog').close();
     return;
   }
+  if (state.screen === 'solo' || state.solo) {
+    location.hash = '#/games';
+    return;
+  }
+  if (state.screen === 'catalog') {
+    location.hash = '';
+    return;
+  }
   if (state.screen === 'playing') {
     state.paused = !state.paused;
     $('pause-menu').hidden = !state.paused;
@@ -609,10 +704,18 @@ function statusClass(status) {
 function renderBots(snapshot) {
   const list = $('bot-list');
   list.replaceChildren();
+  if (state.account?.bot?.connected) {
+    const saved = document.createElement('p');
+    saved.className = 'muted';
+    saved.textContent = 'Your builder bot is saved on this account and comes back with you.';
+    list.append(saved);
+  }
   if (!snapshot.bots.length) {
     const empty = document.createElement('p');
     empty.className = 'muted';
-    empty.textContent = 'No bots yet. Built-in games still work.';
+    empty.textContent = state.account?.bot?.connected
+      ? 'Connecting the saved bot…'
+      : 'No bots yet. Built-in games still work.';
     list.append(empty);
     return;
   }
@@ -757,7 +860,9 @@ function renderLibrary(snapshot) {
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'muted';
-    empty.textContent = 'Played games show up here.';
+    empty.textContent = state.libraryTab === 'global'
+      ? 'Bot games from every room show up here as soon as they are delivered.'
+      : 'Played games and games built in this room show up here.';
     list.append(empty);
   }
 }
@@ -856,8 +961,11 @@ async function loadFrame(frame, active) {
     if (!state.bridge) state.bridge = await fetch(siteFile('shared/kit-bridge.js')).then((response) => response.text());
     frame.addEventListener('load', () => {
       state.lastBeat = Date.now();
-      armStall();
-      syncFrame('ready');
+      if (state.solo && frame.id === 'solo-frame') syncSolo();
+      else {
+        armStall();
+        syncFrame('ready');
+      }
     }, { once: true });
     frame.srcdoc = wrapGame(html, state.bridge);
   } catch (error) {
@@ -1084,10 +1192,69 @@ function setRoomHash(code) {
   location.hash = next;
 }
 
-$('create-form').addEventListener('submit', async (event) => {
+function showAuthMode(signIn) {
+  $('signup-form').hidden = signIn;
+  $('signin-form').hidden = !signIn;
+  $('show-signup').setAttribute('aria-pressed', String(!signIn));
+  $('show-signin').setAttribute('aria-pressed', String(signIn));
+  authError('auth-error', null);
+}
+$('show-signup').addEventListener('click', () => showAuthMode(false));
+$('show-signin').addEventListener('click', () => showAuthMode(true));
+
+$('signup-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
-    const data = await rpc('create_room', { p_nickname: $('nick').value });
+    await signUp($('signup-nick').value, $('signup-password').value);
+    authError('auth-error', null);
+    paintAccount();
+    const pending = state.pendingCode;
+    state.pendingCode = null;
+    if (pending) {
+      setRoomHash(pending);
+      await route();
+    }
+  } catch (error) {
+    authError('auth-error', error);
+  }
+});
+
+$('signin-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await signIn($('signin-nick').value, $('signin-password').value);
+    authError('auth-error', null);
+    paintAccount();
+    const pending = state.pendingCode;
+    state.pendingCode = null;
+    if (pending) {
+      setRoomHash(pending);
+      await route();
+    }
+  } catch (error) {
+    authError('auth-error', error);
+  }
+});
+
+$('sign-out').addEventListener('click', async () => {
+  const token = state.account?.token;
+  saveAccount(null);
+  paintAccount();
+  if (token) rpc('sign_out', { p_token: token }).catch(() => {});
+});
+
+$('open-catalog').addEventListener('click', () => {
+  location.hash = '#/games';
+});
+
+$('catalog-back').addEventListener('click', () => goBack());
+$('solo-back').addEventListener('click', () => goBack());
+
+$('create-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!state.account?.token) return paintAccount();
+  try {
+    const data = await rpc('create_room_as', { p_account: state.account.token });
     state.session = data.player;
     saveSession(data.code, data.player);
     setRoomHash(data.code);
@@ -1105,16 +1272,29 @@ $('join-home-form').addEventListener('submit', (event) => {
   route();
 });
 
+async function joinWithAccount(code) {
+  const data = await rpc('join_room_as', { p_account: state.account.token, p_code: code });
+  state.session = data.player;
+  saveSession(data.code, data.player);
+  await enterRoom(data.code, data.player);
+}
+
 $('join-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  try {
-    const data = await rpc('join_room', { p_code: state.code, p_nickname: $('join-nick').value });
-    await enterRoom(data.code, data.player);
-  } catch (error) {
-    $('join-error').hidden = false;
-    $('join-error').textContent = error.message;
-  }
+  await joinFromInvite(false);
 });
+$('join-create').addEventListener('click', () => joinFromInvite(true));
+
+async function joinFromInvite(create) {
+  try {
+    if (create) await signUp($('join-nick').value, $('join-password').value);
+    else await signIn($('join-nick').value, $('join-password').value);
+    authError('join-error', null);
+    await joinWithAccount(state.code);
+  } catch (error) {
+    authError('join-error', error);
+  }
+}
 
 $('room-code').addEventListener('click', async () => {
   const link = inviteLink(state.code);
@@ -1196,20 +1376,191 @@ $('save-bot').addEventListener('click', async () => {
       secret: $('webhook-secret').value,
     });
     $('connect-dialog').close();
+    const webhookUrl = $('webhook-url').value.trim();
     $('webhook-url').value = '';
     $('webhook-secret').value = '';
-    toast('Bot connected');
+    if (state.account) {
+      state.account.bot = { connected: true, webhookUrl };
+      saveAccount(state.account);
+    }
+    toast('Bot connected and saved to your account');
   } catch (error) {
     $('connect-error').hidden = false;
     $('connect-error').textContent = error.message;
   }
 });
 
+function soloPlayer() {
+  return {
+    id: state.account.id,
+    nickname: state.account.nickname,
+    color: state.account.color,
+  };
+}
+
+function syncSolo() {
+  const frame = $('solo-frame');
+  const match = state.soloMatch;
+  if (!state.solo || !frame?.contentWindow || !match || !state.account) return;
+  const me = soloPlayer();
+  frame.contentWindow.postMessage({
+    source: 'roundhouse-host',
+    type: 'sync',
+    players: [me],
+    me,
+    hostId: state.account.id,
+    state: match.state || {},
+    scores: match.scores || {},
+    timer: match.timer,
+    serverNow: Date.now(),
+  }, '*');
+}
+
+async function openCatalog() {
+  leaveChannel();
+  state.code = null;
+  state.snapshot = null;
+  state.solo = false;
+  show('catalog');
+  document.title = 'Roundhouse games';
+  const list = $('catalog-list');
+  list.replaceChildren();
+  const waiting = document.createElement('p');
+  waiting.className = 'muted';
+  waiting.textContent = 'Loading games…';
+  list.append(waiting);
+  const { data, error } = await supabase
+    .from('library')
+    .select('id, title, room_code, play_count, published_at')
+    .eq('source', 'bot')
+    .order('published_at', { ascending: false })
+    .limit(40);
+  if (state.screen !== 'catalog') return;
+  list.replaceChildren();
+  if (error) {
+    const fail = document.createElement('p');
+    fail.className = 'form-error';
+    fail.textContent = cleanError(error.message);
+    list.append(fail);
+    return;
+  }
+  if (!data?.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No bot games yet. Deliver one in a room and it shows up here for everyone.';
+    list.append(empty);
+    return;
+  }
+  for (const game of data) {
+    const row = document.createElement('div');
+    row.className = 'library-row';
+    const label = document.createElement('span');
+    label.textContent = `${game.title}${game.room_code ? ` · built in ${game.room_code}` : ''}`;
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.textContent = 'Open';
+    play.addEventListener('click', () => {
+      location.hash = `#/play/${game.id}`;
+    });
+    row.append(label, play);
+    list.append(row);
+  }
+}
+
+async function openSolo(id) {
+  if (!state.account) {
+    location.hash = '';
+    return;
+  }
+  leaveChannel();
+  state.code = null;
+  state.snapshot = null;
+  state.solo = true;
+  state.soloMatch = createMatch(state.account.id);
+  show('solo');
+  state.solo = true;
+  const frame = $('solo-frame');
+  $('solo-title').textContent = 'Game';
+  if (frame.dataset.key !== `library:${id}`) {
+    frame.dataset.key = `library:${id}`;
+    const html = await gameHtml({ key: `library:${id}` });
+    if (frame.dataset.key !== `library:${id}`) return;
+    if (!state.bridge) state.bridge = await fetch(siteFile('shared/kit-bridge.js')).then((response) => response.text());
+    frame.addEventListener('load', () => syncSolo(), { once: true });
+    frame.srcdoc = wrapGame(html, state.bridge);
+  } else {
+    syncSolo();
+  }
+  const { data } = await supabase.from('library').select('title').eq('id', id).maybeSingle();
+  if (data?.title && state.solo) {
+    $('solo-title').textContent = data.title;
+    document.title = data.title;
+  }
+}
+
+function applySolo(data) {
+  if (!state.soloMatch || !state.account) return;
+  const result = reduce(state.soloMatch, state.account.id, {
+    type: data.type,
+    state: data.state,
+    name: data.name,
+    data: data.data,
+    to: data.to,
+    playerId: data.playerId,
+    delta: data.delta,
+    durationMs: data.durationMs,
+    results: data.results,
+  }, Date.now());
+  if (!result.ok) {
+    toast(result.error);
+    return;
+  }
+  state.soloMatch = result.match;
+  const frame = $('solo-frame');
+  const effect = result.effect;
+  if (frame?.contentWindow && effect?.type === 'event') {
+    frame.contentWindow.postMessage({
+      source: 'roundhouse-host',
+      type: 'event',
+      from: effect.from,
+      name: effect.name,
+      data: effect.data,
+      at: effect.at,
+    }, '*');
+  }
+  if (frame?.contentWindow && effect?.type === 'whisper' && effect.to === state.account.id) {
+    frame.contentWindow.postMessage({
+      source: 'roundhouse-host',
+      type: 'whisper',
+      from: effect.from,
+      name: effect.name,
+      data: effect.data,
+    }, '*');
+  }
+  syncSolo();
+}
+
 window.addEventListener('message', (event) => {
-  const frame = $('game-frame');
-  if (!frame || event.source !== frame.contentWindow) return;
+  const soloFrame = $('solo-frame');
+  const roomFrame = $('game-frame');
+  const fromSolo = soloFrame && event.source === soloFrame.contentWindow;
+  const fromRoom = roomFrame && event.source === roomFrame.contentWindow;
+  if (!fromSolo && !fromRoom) return;
   const data = event.data;
   if (!data || data.source !== 'roundhouse-kit') return;
+  if (fromSolo) {
+    if (data.type === 'ready' || data.type === 'heartbeat') {
+      syncSolo();
+      return;
+    }
+    if (data.type === 'error') {
+      toast(data.message || 'This game hit an error.');
+      return;
+    }
+    const known = ['setState', 'broadcast', 'whisper', 'addScore', 'timer', 'endGame'];
+    if (known.includes(data.type)) applySolo(data);
+    return;
+  }
   if (data.type === 'heartbeat') {
     state.lastBeat = Date.now();
     if ($('stall')) $('stall').hidden = true;
@@ -1266,15 +1617,40 @@ window.addEventListener('pagehide', () => {
   });
 });
 
-function route() {
-  const parsed = parseLocation();
+async function route() {
+  await ensureAccount();
+  const destination = parseDestination(location.hash);
+  if (destination.kind === 'catalog') {
+    if (!state.account) {
+      show('home');
+      paintAccount();
+      return;
+    }
+    await openCatalog();
+    return;
+  }
+  if (destination.kind === 'play') {
+    if (!state.account) {
+      show('home');
+      paintAccount();
+      return;
+    }
+    try {
+      await openSolo(destination.id);
+    } catch (error) {
+      toast(error.message);
+      location.hash = '#/games';
+    }
+    return;
+  }
+  const parsed = destination.kind === 'room' ? destination : { code: null, menu: null };
   if (!parsed.code) {
     leaveChannel();
     state.code = null;
     state.snapshot = null;
     state.menu = 'lobby';
-    state.screen = 'home';
     show('home');
+    paintAccount();
     document.title = 'Roundhouse';
     return;
   }
@@ -1285,23 +1661,32 @@ function route() {
   }
   state.code = parsed.code;
   const existing = loadSession(parsed.code);
-  if (existing?.sessionToken) {
-    enterRoom(parsed.code, existing).catch((error) => {
+  if (existing?.sessionToken && (!state.account || existing.accountId === state.account.id)) {
+    enterRoom(parsed.code, existing).catch(async (error) => {
       toast(error.message);
-      if (/join the room/i.test(error.message)) {
+      if (/join the room/i.test(error.message) && state.account) {
         localStorage.removeItem(`roundhouse:${parsed.code}`);
-        $('join-code-label').textContent = parsed.code;
-        $('join-error').hidden = false;
-        $('join-error').textContent = error.message;
-        state.screen = 'join';
-        show('join');
+        try {
+          await joinWithAccount(parsed.code);
+        } catch (joinError) {
+          toast(joinError.message);
+        }
       }
     });
     return;
   }
+  if (state.account) {
+    try {
+      await joinWithAccount(parsed.code);
+    } catch (error) {
+      toast(error.message);
+      show('home');
+      paintAccount();
+    }
+    return;
+  }
   $('join-code-label').textContent = parsed.code;
-  $('join-error').hidden = true;
-  state.screen = 'join';
+  authError('join-error', null);
   show('join');
 }
 
@@ -1329,4 +1714,4 @@ window.addEventListener('hashchange', () => {
   route();
 });
 
-route();
+ensureAccount().then(() => route());

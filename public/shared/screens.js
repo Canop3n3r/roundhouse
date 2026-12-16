@@ -1,5 +1,16 @@
 const MENUS = new Set(['library', 'voting', 'building', 'results']);
 
+/** Home, the shared game list, a solo play, or a room hash. */
+export function parseDestination(hash) {
+  const value = String(hash || '');
+  if (value === '#/games') return { kind: 'catalog' };
+  const play = value.match(/^#\/play\/([A-Za-z0-9_-]+)$/);
+  if (play) return { kind: 'play', id: play[1] };
+  const room = parseHash(value);
+  if (room.code) return { kind: 'room', code: room.code, menu: room.menu };
+  return { kind: 'home' };
+}
+
 /** Read `#/r/CODE` and an optional menu suffix. The room code stays five letters. */
 export function parseHash(hash) {
   const match = String(hash || '').match(/^#\/r\/([A-Za-z0-9]{5})(?:\/(library|voting|building|results))?$/i);

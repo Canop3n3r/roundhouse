@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { backTarget, parseHash, resolveScreen, roomHash } from '../public/shared/screens.js';
+import { backTarget, parseDestination, parseHash, resolveScreen, roomHash } from '../public/shared/screens.js';
 
 test('hash routes keep the room code and name a menu', () => {
   assert.deepEqual(parseHash(''), { code: null, menu: null });
@@ -22,6 +22,13 @@ test('each room state is one screen, and a live game covers the menus', () => {
   assert.equal(resolveScreen({ inRoom: true, hasSession: true, mode: 'lobby', menu: 'building' }), 'building');
   assert.equal(resolveScreen({ inRoom: true, hasSession: true, mode: 'lobby', menu: 'results' }), 'results');
   assert.equal(resolveScreen({ inRoom: true, hasSession: true, mode: 'playing', menu: 'library' }), 'playing');
+});
+
+test('games and a solo play are destinations outside a room', () => {
+  assert.deepEqual(parseDestination(''), { kind: 'home' });
+  assert.deepEqual(parseDestination('#/games'), { kind: 'catalog' });
+  assert.deepEqual(parseDestination('#/play/g_abc'), { kind: 'play', id: 'g_abc' });
+  assert.deepEqual(parseDestination('#/r/K7MQ2/library'), { kind: 'room', code: 'K7MQ2', menu: 'library' });
 });
 
 test('back leaves a menu for the lobby and leaves the play screen alone', () => {

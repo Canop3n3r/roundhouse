@@ -10,7 +10,7 @@ The client is static HTML, CSS, and JavaScript on GitHub Pages. There is no app 
 
 ## Rooms
 
-Anyone can create a room. They get a 5-character code and a link at `#/r/CODE` (GitHub Pages also redirects a `/r/CODE` path onto that hash). Friends open the link, pick a nickname, and join. There are no accounts and no password. A room holds up to 8 players.
+A player creates an account with a nickname and a password. The browser keeps a sign-in token, so the same person and their builder bot come back on the next visit. Signing in on another browser uses the same nickname and password. They get a 5-character room code and a link at `#/r/CODE` (GitHub Pages also redirects a `/r/CODE` path onto that hash). A signed-in friend opens the link and joins as themselves. A room holds up to 8 players.
 
 The creator is the host. If the host leaves, or their browser has not checked in for 45 seconds, the earliest player who is still present becomes host. Each browser keeps a session token in `localStorage`. The token is only a bearer credential for that room.
 
@@ -32,7 +32,7 @@ Players vote on delivered games. A majority of connected players launches one. T
 2. On each fire, read the job JSON, `GET` the kit docs, write one self-contained HTML game, and `POST` it to `callbackUrl` with `Authorization: Bearer <token>`.
 3. Reply with the webhook URL and bearer secret, which the player pastes back into the room.
 
-A room can have several bots. Build POSTs the same kind of job to each webhook. If the player saved a secret, the request uses `Authorization: Bearer <secret>`. Loopback `http://127.0.0.1` is allowed for the simulator. Other webhooks must be public `https` URLs. Redirects are not followed.
+A room can have several bots. The webhook URL and secret are stored on the player's account as well as on the room bot, so the next room they enter already has that bot connected. Build POSTs the same kind of job to each webhook. If the player saved a secret, the request uses `Authorization: Bearer <secret>`. Loopback `http://127.0.0.1` is allowed for the simulator. Other webhooks must be public `https` URLs. Redirects are not followed.
 
 Job status, per bot: `queued`, `building`, `delivered`, `failed`, `timed_out`. A bot that has not delivered within three minutes times out. A second delivery for the same bot and job is rejected. HTML submissions are capped at 200KB and must look like an HTML document.
 
@@ -91,7 +91,7 @@ If the iframe reports an error, or sends no heartbeat for about 12 seconds, the 
 
 `addScore` updates the round tally. `endGame`, Skip, or Return adds that tally onto the room total, which stays on the header across rounds. Passing `results.scores` replaces the round tally before it is added, so a game should use `addScore` or final scores, not both for the same points.
 
-Launching a bot game saves its HTML into the library. Built-ins are seeded there too. The room tab replays built-ins and games played in that room. The global tab lists bot games played in any room.
+A delivered bot game is published to the library immediately, before anyone plays it. Built-ins are seeded there too. The room tab lists built-ins and games from that room. The Everywhere tab, and Built games on the signed-in home screen, list bot games from every room. Any signed-in player can open one, including someone who was not in the room that built it.
 
 ## Process model
 
@@ -99,4 +99,4 @@ Launching a bot game saves its HTML into the library. Built-ins are seeded there
 
 ## Out of scope
 
-Accounts, passwords, paid model calls, and native mobile apps. Desktop Chrome is the client we verify.
+Paid model calls and native mobile apps. Desktop Chrome is the client we verify. Passwords are hashed in Postgres and are not stored in the browser.
